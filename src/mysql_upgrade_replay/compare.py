@@ -1,0 +1,184 @@
+"""Compare two replays of the same capture."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class Finding:
+    key: str
+    sql: str
+    count: int
+    base_ms: float
+    new_ms: float
+    base_p95: float
+    new_p95: float
+    slower: bool = False
+    faster: bool = False
+    result_diff: int = 0
+    rows_diff: int = 0
+    new_errors: dict[int, int] = field(default_factory=dict)
+    plans: tuple[list[Any], list[Any]] | None = None
+
+    @property
+    def regression(self) -> bool:
+        return self.slower or bool(self.result_diff or self.new_errors)
+
+    @property
+    def ratio(self) -> float:
+        return self.new_ms / max(self.base_ms, 0.001)
+
+
+def _at(values: list[int], share: float) -> float:
+    ordered = sorted(values)
+    return ordered[min(int(len(ordered) * share), len(ordered) - 1)] / 1e3
+
+
+def _access(plan: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    # Row estimates and Extra change between versions without a different access path.
+    return [tuple(step[name] for name in ("table", "type", "key", "key_len")) for step in plan]
+
+
+def compare(
+    base: dict[str, Any],
+    new: dict[str, Any],
+    *,
+    repeat: dict[str, Any] | None = None,
+    ratio: float = 2.0,
+    min_ms: float = 1.0,
+    min_count: int = 5,
+) -> list[Finding]:
+    """Compare new with base.
+
+    `repeat` is a second replay on a server equal to base. What differs between those two is
+    noise, so a statement must be slower than both, and its rows must agree between them.
+    """
+    findings = []
+    for key, old in base["digests"].items():
+        current = new["digests"].get(key)
+        if current is None:
+            continue
+        shared = [i for i in old["events"] if i in current["events"]]
+        if not shared:
+            continue
+        pairs = [(old["events"][i], current["events"][i]) for i in shared]
+        ok = [(a, b) for a, b in pairs if not a[1] and not b[1]]
+        times_a = [a[0] for a, _ in ok] or [0]
+        times_b = [b[0] for _, b in ok] or [0]
+        finding = Finding(
+            key=key,
+            sql=old["sql"],
+            count=len(shared),
+            base_ms=_at(times_a, 0.5),
+            new_ms=_at(times_b, 0.5),
+            base_p95=_at(times_a, 0.95),
+            new_p95=_at(times_b, 0.95),
+        )
+        again = repeat["digests"].get(key, {}).get("events", {}) if repeat else {}
+        times_r = [again[i][0] for i in shared if i in again and not again[i][1]]
+        slow_ms = max(finding.base_ms, _at(times_r, 0.5) if times_r else 0)
+        slow_p95 = max(finding.base_p95, _at(times_r, 0.95) if times_r else 0)
+        fast_ms = min(finding.base_ms, _at(times_r, 0.5) if times_r else finding.base_ms)
+        if len(ok) >= min_count:
+            finding.slower = _worse(slow_ms, finding.new_ms, ratio, min_ms) or (
+                len(ok) >= 20 and _worse(slow_p95, finding.new_p95, ratio, min_ms)
+            )
+            finding.faster = _worse(finding.new_ms, fast_ms, ratio, min_ms)
+        for i in shared:
+            a, b, r = old["events"][i], current["events"][i], again.get(i)
+            if a[3] and b[3] and a[3] != b[3] and (r is None or r[3] == a[3]):
+                finding.result_diff += 1
+        finding.rows_diff = sum(1 for a, b in ok if not a[3] and a[2] != b[2])
+        for a, b in pairs:
+            if b[1] and b[1] != a[1]:
+                finding.new_errors[b[1]] = finding.new_errors.get(b[1], 0) + 1
+        for i, plan in old["plans"].items():
+            other = current["plans"].get(i)
+            if other is not None and _access(plan) != _access(other):
+                finding.plans = (plan, other)
+                break
+        findings.append(finding)
+    findings.sort(key=lambda f: (not f.regression, f.plans is None, -(f.new_ms - f.base_ms)))
+    return findings
+
+
+def _worse(before: float, after: float, ratio: float, min_ms: float) -> bool:
+    return after >= before * ratio and after - before >= min_ms
+
+
+def render(base: dict[str, Any], new: dict[str, Any], findings: list[Finding]) -> str:
+    bad = [f for f in findings if f.regression]
+    out = [
+        f"# {base['label']} ({base['version']}) vs {new['label']} ({new['version']})",
+        "",
+        f"{len(findings)} statements compared, {len(bad)} with a regression, "
+        f"{sum(f.plans is not None for f in findings)} with a different plan.",
+        "",
+    ]
+    out += _warnings(base, new)
+    for finding in findings:
+        if finding.regression or finding.plans or finding.rows_diff or finding.faster:
+            out += _section(finding)
+    out += ["## Server counters during the replay", "", "| Counter | Base | New |", "|---|---|---|"]
+    out += [f"| {n} | {v} | {new['status'].get(n, '')} |" for n, v in base["status"].items()]
+    notes = sorted(set(base["notes"]) | set(new["notes"]))
+    if notes:
+        out += ["", "## Notes", "", "| Reason | Base | New |", "|---|---|---|"]
+        out += [f"| {n} | {base['notes'].get(n, 0)} | {new['notes'].get(n, 0)} |" for n in notes]
+    return "\n".join(out) + "\n"
+
+
+def _warnings(base: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    out = []
+    for side in (base, new):
+        if side["client_late_ms"]["p95"] > 20:
+            out.append(
+                f"> **Latency is unreliable for {side['label']}:** the replay client woke up "
+                f"{side['client_late_ms']['p95']} ms late (p95)."
+            )
+        if side["session_failures"]:
+            out.append(f"> **{side['label']}:** {side['session_failures']} sessions failed.")
+    if base["allow_writes"] != new["allow_writes"]:
+        out.append("> **One side replayed writes and the other did not.**")
+    return [*out, ""] if out else []
+
+
+def _section(f: Finding) -> list[str]:
+    tags = [
+        name
+        for name, on in (
+            ("SLOWER", f.slower),
+            ("FASTER", f.faster),
+            ("DIFFERENT RESULT", f.result_diff),
+            ("NEW ERROR", f.new_errors),
+            ("PLAN CHANGED", f.plans),
+            ("DIFFERENT ROW COUNT", f.rows_diff),
+        )
+        if on
+    ]
+    sql = f.sql if len(f.sql) <= 300 else f.sql[:300] + " ..."
+    out = [f"## {', '.join(tags)}", "", "```sql", sql, "```", ""]
+    out.append(
+        f"{f.count} executions. Median {f.base_ms:.2f} ms to {f.new_ms:.2f} ms ({f.ratio:.1f}x). "
+        f"p95 {f.base_p95:.2f} ms to {f.new_p95:.2f} ms."
+    )
+    if f.result_diff:
+        out.append(f"{f.result_diff} executions returned different rows.")
+    if f.rows_diff:
+        out.append(f"{f.rows_diff} executions returned or changed a different number of rows.")
+    if f.new_errors:
+        errors = ", ".join(f"{number} ({count}x)" for number, count in f.new_errors.items())
+        out.append(f"New errors: {errors}.")
+    if f.plans:
+        out += [
+            "",
+            "| Side | Table | Type | Key | Key length | Rows |",
+            "|---|---|---|---|---|---|",
+        ]
+        for side, plan in zip(("base", "new"), f.plans, strict=True):
+            for step in plan:
+                cells = [step[n] or "-" for n in ("table", "type", "key", "key_len", "rows")]
+                out.append(f"| {side} | {' | '.join(cells)} |")
+    return [*out, ""]
