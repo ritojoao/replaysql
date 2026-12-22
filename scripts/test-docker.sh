@@ -64,5 +64,17 @@ for pair in "a3 0" "b 1" "c 0"; do
   $R compare "$OUT/a1.json" "$OUT/$n.json" --repeat "$OUT/a2.json" > "$OUT/a1-$n.md"; got=$?
   echo "=== a1 vs $n: exit $got (want $want)"; [ $got = "$want" ] || fail "compare $n"
 done
+echo "--- read-only on data that is now equal: results must match"
+for s in a3:33105 c:33104; do
+  $R replay "$OUT"/log/* --host 127.0.0.1 --port "${s#*:}" --user app --label "ro-${s%:*}" \
+    -o "$OUT/ro-${s%:*}.json" || fail "read-only replay ${s%:*}"
+done
+$R compare "$OUT/ro-a3.json" "$OUT/ro-c.json" > "$OUT/ro.md" || fail "read-only compare"
+echo "--- a server without enough connections must not look clean"
+sql c -e 'set global max_connections=4'
+$R replay "$OUT"/log/* --host 127.0.0.1 --port 33104 --user app -o "$OUT/short.json"; got=$?
+[ $got = 2 ] || fail "short replay: exit $got"
+$R compare "$OUT/ro-a3.json" "$OUT/short.json" > "$OUT/short.md"; got=$?
+[ $got = 2 ] || fail "short compare: exit $got"
 echo "reports in $OUT"; [ $FAILED = 0 ] && echo "ALL OK"
 exit $FAILED

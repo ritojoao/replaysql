@@ -6,18 +6,18 @@ Status: alpha. It has been tested in Docker with synthetic traffic, not in produ
 
 ## What it finds
 
-This is part of a real report from `scripts/test-docker.sh`. The same 2,425 captured events ran on MySQL 8.0.41 and on 8.4.5, with a table of 100,000 rows and an index on `code(10)`:
+This is part of a real report from `scripts/test-docker.sh`. The same 2,745 captured events ran on MySQL 8.0.41 and on 8.4.5, with a table of 100,000 rows and an index on `code(10)`:
 
 > **SLOWER, PLAN CHANGED**: `update a set pad=? where code in (?, ...)`
 >
-> 160 executions. Median 0.38 ms to 122.31 ms (319.4x).
+> 160 executions. Median 0.36 ms to 115.12 ms (316.3x).
 >
 > | Side | Table | Type | Key | Key length | Rows |
 > |---|---|---|---|---|---|
 > | base | a | range | k_code | 43 | 2 |
 > | new | a | index | PRIMARY | 4 | 98940 |
 
-Row lock waits went from 26 to 160. The same traffic on 8.4.13 showed no regression.
+Row lock waits went from 40 to 160. The same traffic on 8.4.13 showed no regression.
 
 ## How it works
 
@@ -62,13 +62,15 @@ mysql-upgrade-replay replay events.* --host new --user replay --allow-writes -o 
 mysql-upgrade-replay compare old-1.json new.json --repeat old-2.json > report.md
 ```
 
-`--repeat` takes a second replay on a server equal to the base. What differs between those two is noise, so it is not reported. Use it: without it, small differences such as the time of a `COMMIT` can look like regressions.
+`--repeat` takes a second replay on a server equal to the base. It is used as the noise level: latency must be worse than both, and a result, row count or error that already differs between those two is not reported. Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it.
 
 Replayed writes change the data. Restore the backup before you replay again on the same server.
 
-A statement is slower when its median, or its p95 with 20 executions or more, grows by 2 times and by 1 ms. It needs 5 executions. Change this with `--ratio`, `--min-ms` and `--min-count`.
+A statement is slower when its median, or its p95 with 20 executions or more, grows by 2 times and by 1 ms. It needs 5 executions. With fewer, a slow statement is listed as `MAYBE SLOWER` and does not change the exit code. Change this with `--ratio`, `--min-ms` and `--min-count`.
 
-`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. A changed plan alone is reported but is not a regression.
+`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections. `replay` does the same. A changed plan alone is reported but is not a regression.
+
+Different results count as a regression only when both replays were read-only. When writes are replayed, a read can run just before or just after a write of another session, so the difference is reported but does not change the exit code.
 
 ## Safety
 
@@ -86,6 +88,8 @@ A statement is slower when its median, or its p95 with 20 executions or more, gr
 - Order is kept inside each session. Between sessions only the timing is kept, so lock conflicts can differ from run to run.
 - A slow server delays the later statements of the same session.
 - All sessions use one MySQL account.
+- Each captured client session opens one connection. ProxySQL may have used fewer, so raise `max_connections` on the target if needed.
+- A deadlock or lock timeout that happens only on the new server is reported as a new error, even if it was chance. Run the replay again to confirm.
 - The client is one Python process. The report warns when the client itself runs late. High traffic has not been measured.
 - Only ProxySQL JSON logs are supported.
 

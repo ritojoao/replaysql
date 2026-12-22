@@ -13,7 +13,7 @@ from mysql.connector.errors import Error
 from . import __version__
 from .capture import classify, load
 from .compare import compare, render
-from .replay import FORMAT, Target, TargetRefused, replay
+from .replay import FORMAT, Target, TargetRefused, is_incomplete, replay
 
 PASSWORD = "MYSQL_REPLAY_PASSWORD"
 
@@ -40,7 +40,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--label", help="name shown in the report")
     run.add_argument("-o", "--output", type=Path, required=True)
 
-    report = commands.add_parser("compare", help="compare two replays; exit 1 on regression")
+    report = commands.add_parser(
+        "compare", help="compare two replays; exit 1 on regression, 2 if incomplete"
+    )
     report.add_argument("base", type=Path)
     report.add_argument("new", type=Path)
     report.add_argument("--repeat", type=Path, help="second replay on a server equal to base")
@@ -73,6 +75,11 @@ def main(argv: list[str] | None = None) -> int:
         args.output.write_text(json.dumps(result))
         done = sum(len(group["events"]) for group in result["digests"].values())
         print(f"{done} events on {result['version']}, notes: {result['notes']}")
+        if is_incomplete(result):
+            raise ValueError(
+                f"incomplete replay: {result['executed']} of {result['expected']} events, "
+                f"{result['session_failures']} sessions failed (check max_connections)"
+            )
         return 0
     except (OSError, ValueError, TargetRefused, Error) as error:
         print(f"error: {error}", file=sys.stderr)
@@ -96,5 +103,8 @@ def _compare(args: argparse.Namespace) -> int:
         min_ms=args.min_ms,
         min_count=args.min_count,
     )
-    print(render(base, new, findings), end="")
+    print(render(base, new, findings, sides[2] if args.repeat else None), end="")
+    if any(is_incomplete(side) for side in sides):
+        print("error: incomplete replay, see the top of the report", file=sys.stderr)
+        return 2
     return 1 if any(finding.regression for finding in findings) else 0

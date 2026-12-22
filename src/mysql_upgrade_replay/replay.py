@@ -64,6 +64,7 @@ class Session:
     def __init__(self, target: Target, allow_writes: bool) -> None:
         self._target = target
         self._allow_writes = allow_writes
+        self.dead = False
         self._connect()
 
     def _connect(self) -> None:
@@ -129,11 +130,18 @@ class Session:
         except Error as error:
             number = error.errno or CLIENT_ERROR
             if number in _LOST_CONNECTION or number == CLIENT_ERROR:
-                self._reconnect()
+                self._recover()
             return number, 0, []
         except (UnicodeError, ValueError, OSError):
-            self._reconnect()
+            self._recover()
             return CLIENT_ERROR, 0, []
+
+    def _recover(self) -> None:
+        """Reconnect, or mark the session dead so that the statement's error is still kept."""
+        try:
+            self._reconnect()
+        except Exception:
+            self.dead = True
 
     def _reconnect(self) -> None:
         self.close()
@@ -212,6 +220,8 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
         "sessions": len({event.session for event in runnable}),
         "client_late_ms": late,
         "session_failures": failures,
+        "expected": len(runnable),
+        "executed": len(outcomes),
         "status": {name: after[name] - before[name] for name in before},
         "notes": dict(+notes),
         "digests": digests,
@@ -222,6 +232,10 @@ def _status(session: Session) -> dict[str, int]:
     names = ",".join(f"'{name}'" for name in _STATUS)
     rows = session.fetch(f"SHOW GLOBAL STATUS WHERE Variable_name IN ({names})")
     return {name: int(value) for name, value in rows}
+
+
+def is_incomplete(result: dict[str, Any]) -> bool:
+    return bool(result["session_failures"] or result["executed"] < result["expected"])
 
 
 Outcome = tuple[int, int, int, str]  # latency in microseconds, errno, rows, fingerprint
@@ -242,8 +256,8 @@ def _run_all(
     def work(own: list[Event]) -> None:
         try:
             session = Session(target, allow_writes)
-        except Error as error:
-            failures.append(str(error.errno))
+        except Exception as error:
+            failures.append(type(error).__name__)
             return
         try:
             for event in own:
@@ -258,8 +272,11 @@ def _run_all(
                 same = not errno and comparable_result(event.sql)
                 digest = fingerprint(rows, is_ordered(event.sql)) if same else ""
                 outcomes[event.id] = (spent, errno, count, digest)
-        except Error as error:  # a reconnect failed
-            failures.append(str(error.errno))
+                if session.dead:
+                    failures.append("could not reconnect")
+                    return
+        except Exception as error:  # a thread must never disappear without being counted
+            failures.append(type(error).__name__)
         finally:
             session.close()
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .replay import is_incomplete
+
 
 @dataclass
 class Finding:
@@ -17,6 +19,9 @@ class Finding:
     new_p95: float
     slower: bool = False
     faster: bool = False
+    few: bool = False  # too few executions for a latency verdict
+    maybe_slower: bool = False
+    static: bool = True  # no writes were replayed, so both sides read the same data
     result_diff: int = 0
     rows_diff: int = 0
     new_errors: dict[int, int] = field(default_factory=dict)
@@ -24,7 +29,7 @@ class Finding:
 
     @property
     def regression(self) -> bool:
-        return self.slower or bool(self.result_diff or self.new_errors)
+        return self.slower or bool(self.new_errors or (self.static and self.result_diff))
 
     @property
     def ratio(self) -> float:
@@ -53,7 +58,8 @@ def compare(
     """Compare new with base.
 
     `repeat` is a second replay on a server equal to base. What differs between those two is
-    noise, so a statement must be slower than both, and its rows must agree between them.
+    noise, so a statement must be slower than both, its rows must agree between them, and an
+    error seen in the repeat is not new.
     """
     findings = []
     for key, old in base["digests"].items():
@@ -75,13 +81,17 @@ def compare(
             new_ms=_at(times_b, 0.5),
             base_p95=_at(times_a, 0.95),
             new_p95=_at(times_b, 0.95),
+            few=len(ok) < min_count,
+            static=not (base["allow_writes"] or new["allow_writes"]),
         )
         again = repeat["digests"].get(key, {}).get("events", {}) if repeat else {}
         times_r = [again[i][0] for i in shared if i in again and not again[i][1]]
         slow_ms = max(finding.base_ms, _at(times_r, 0.5) if times_r else 0)
         slow_p95 = max(finding.base_p95, _at(times_r, 0.95) if times_r else 0)
         fast_ms = min(finding.base_ms, _at(times_r, 0.5) if times_r else finding.base_ms)
-        if len(ok) >= min_count:
+        if finding.few:
+            finding.maybe_slower = _worse(slow_ms, finding.new_ms, ratio, min_ms)
+        else:
             finding.slower = _worse(slow_ms, finding.new_ms, ratio, min_ms) or (
                 len(ok) >= 20 and _worse(slow_p95, finding.new_p95, ratio, min_ms)
             )
@@ -90,9 +100,11 @@ def compare(
             a, b, r = old["events"][i], current["events"][i], again.get(i)
             if a[3] and b[3] and a[3] != b[3] and (r is None or r[3] == a[3]):
                 finding.result_diff += 1
-        finding.rows_diff = sum(1 for a, b in ok if not a[3] and a[2] != b[2])
+            if not (a[1] or b[1] or a[3]) and a[2] != b[2] and (r is None or r[2] == a[2]):
+                finding.rows_diff += 1
+        known = {outcome[1] for outcome in again.values()}
         for a, b in pairs:
-            if b[1] and b[1] != a[1]:
+            if b[1] and b[1] != a[1] and b[1] not in known:
                 finding.new_errors[b[1]] = finding.new_errors.get(b[1], 0) + 1
         for i, plan in old["plans"].items():
             other = current["plans"].get(i)
@@ -108,18 +120,24 @@ def _worse(before: float, after: float, ratio: float, min_ms: float) -> bool:
     return after >= before * ratio and after - before >= min_ms
 
 
-def render(base: dict[str, Any], new: dict[str, Any], findings: list[Finding]) -> str:
+def render(
+    base: dict[str, Any],
+    new: dict[str, Any],
+    findings: list[Finding],
+    repeat: dict[str, Any] | None = None,
+) -> str:
     bad = [f for f in findings if f.regression]
     out = [
         f"# {base['label']} ({base['version']}) vs {new['label']} ({new['version']})",
         "",
         f"{len(findings)} statements compared, {len(bad)} with a regression, "
-        f"{sum(f.plans is not None for f in findings)} with a different plan.",
+        f"{sum(f.plans is not None for f in findings)} with a different plan. "
+        f"{sum(f.few for f in findings)} had too few executions for a latency verdict.",
         "",
     ]
-    out += _warnings(base, new)
+    out += _warnings(base, new, repeat)
     for finding in findings:
-        if finding.regression or finding.plans or finding.rows_diff or finding.faster:
+        if _tags(finding):
             out += _section(finding)
     out += ["## Server counters during the replay", "", "| Counter | Base | New |", "|---|---|---|"]
     out += [f"| {n} | {v} | {new['status'].get(n, '')} |" for n, v in base["status"].items()]
@@ -130,26 +148,35 @@ def render(base: dict[str, Any], new: dict[str, Any], findings: list[Finding]) -
     return "\n".join(out) + "\n"
 
 
-def _warnings(base: dict[str, Any], new: dict[str, Any]) -> list[str]:
+def _warnings(
+    base: dict[str, Any], new: dict[str, Any], repeat: dict[str, Any] | None
+) -> list[str]:
     out = []
-    for side in (base, new):
+    for side in (base, new, repeat):
+        if side is None:
+            continue
         if side["client_late_ms"]["p95"] > 20:
             out.append(
                 f"> **Latency is unreliable for {side['label']}:** the replay client woke up "
                 f"{side['client_late_ms']['p95']} ms late (p95)."
             )
-        if side["session_failures"]:
-            out.append(f"> **{side['label']}:** {side['session_failures']} sessions failed.")
+        if is_incomplete(side):
+            out.append(
+                f"> **INCOMPLETE, do not trust this report:** {side['label']} ran "
+                f"{side['executed']} of {side['expected']} events and "
+                f"{side['session_failures']} sessions failed."
+            )
     if base["allow_writes"] != new["allow_writes"]:
         out.append("> **One side replayed writes and the other did not.**")
     return [*out, ""] if out else []
 
 
-def _section(f: Finding) -> list[str]:
-    tags = [
+def _tags(f: Finding) -> list[str]:
+    return [
         name
         for name, on in (
             ("SLOWER", f.slower),
+            ("MAYBE SLOWER, TOO FEW EXECUTIONS", f.maybe_slower),
             ("FASTER", f.faster),
             ("DIFFERENT RESULT", f.result_diff),
             ("NEW ERROR", f.new_errors),
@@ -158,14 +185,20 @@ def _section(f: Finding) -> list[str]:
         )
         if on
     ]
+
+
+def _section(f: Finding) -> list[str]:
     sql = f.sql if len(f.sql) <= 300 else f.sql[:300] + " ..."
-    out = [f"## {', '.join(tags)}", "", "```sql", sql, "```", ""]
+    out = [f"## {', '.join(_tags(f))}", "", "```sql", sql, "```", ""]
     out.append(
         f"{f.count} executions. Median {f.base_ms:.2f} ms to {f.new_ms:.2f} ms ({f.ratio:.1f}x). "
         f"p95 {f.base_p95:.2f} ms to {f.new_p95:.2f} ms."
     )
     if f.result_diff:
-        out.append(f"{f.result_diff} executions returned different rows.")
+        out.append(
+            f"{f.result_diff} executions returned different rows."
+            + ("" if f.static else " Writes were replayed, so timing alone can cause this.")
+        )
     if f.rows_diff:
         out.append(f"{f.rows_diff} executions returned or changed a different number of rows.")
     if f.new_errors:

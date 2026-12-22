@@ -15,7 +15,8 @@ def side(events, key="k", **extra):
     group = {"sql": "select ?", "kind": "read", "events": events, "plans": {"0": step(key)}}
     return {
         "format": 1, "capture": "c", "label": "x", "version": "8", "allow_writes": False,
-        "session_failures": 0, "client_late_ms": {"p95": 0.0, "max": 0.0}, "status": {},
+        "session_failures": 0, "expected": 1, "executed": 1,
+        "client_late_ms": {"p95": 0.0, "max": 0.0}, "status": {},
         "notes": {}, "digests": {"t|d": group},
     } | extra  # fmt: skip
 
@@ -94,3 +95,34 @@ def test_exit_codes(tmp_path, capsys):
     assert main(["compare", str(base), str(base)]) == 0
     assert main(["compare", str(base), str(slow)]) == 1
     assert main(["compare", str(base), str(other)]) == 2
+
+
+def test_incomplete_replay_never_looks_clean(tmp_path, capsys):
+    base, short = tmp_path / "a", tmp_path / "b"
+    base.write_text(json.dumps(side(FAST)))
+    short.write_text(json.dumps(side(FAST, session_failures=1)))
+    assert main(["compare", str(base), str(short)]) == 2
+    assert "INCOMPLETE" in capsys.readouterr().out
+    assert main(["compare", str(base), str(base), "--repeat", str(short)]) == 2
+    assert "INCOMPLETE" in capsys.readouterr().out
+
+
+def test_results_do_not_fail_a_replay_with_writes():
+    other = runs(0.1, "bb")
+    assert compare(side(FAST), side(other))[0].regression
+    [finding] = compare(side(FAST, allow_writes=True), side(other, allow_writes=True))
+    assert finding.result_diff == 5 and not finding.regression
+
+
+def test_error_seen_in_the_repeat_is_not_new():
+    deadlock = side({"0": [100, 1213, 0, "", 0]})
+    assert compare(side(FAST), deadlock)[0].new_errors == {1213: 1}
+    assert not compare(side(FAST), deadlock, repeat=deadlock)[0].new_errors
+
+
+def test_slow_statement_with_few_executions_is_listed():
+    base, new = side(FAST), side({"0": [60_000_000, 0, 1, "aa", 0]})
+    [finding] = compare(base, new)
+    assert finding.few and not finding.regression
+    text = render(base, new, [finding])
+    assert "MAYBE SLOWER" in text and "1 had too few executions" in text

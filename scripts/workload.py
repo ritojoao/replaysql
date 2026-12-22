@@ -40,6 +40,8 @@ def client(k):
         plain.fetchall()
         plain.execute(f"select count(*) from a where st={a % 5} and dt<'2026-01-02'")
         plain.fetchall()
+        plain.execute(f"select v from balance where id={a % 10 + 1}")
+        plain.fetchall()
         plain.execute("begin")
         plain.execute(f"update balance set v=v-1 where id={a % 10 + 1}")
         plain.execute("commit")
