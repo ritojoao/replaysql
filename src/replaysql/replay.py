@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import socket
 import threading
 import time
@@ -13,13 +14,16 @@ from typing import Any
 from mysql.connector.connection import MySQLConnection
 from mysql.connector.constants import ClientFlag
 from mysql.connector.errors import Error
+from mysql.connector.protocol import MySQLProtocol
 
 from .capture import Capture, Event, classify, comparable_result, is_ordered, shape
 
-FORMAT = 1
+FORMAT = 2  # 2: temporal values, order and digests are read in another way
 CLIENT_ERROR = -1
 _LOST_CONNECTION = {2006, 2013, 2055, 4031}
 _MAX_STATEMENTS = 200
+_GRACE = 2.0  # seconds that running statements get to finish after Ctrl-C
+_INTERRUPTED = "interrupted, later statements were not run"
 _STATUS = (
     "Innodb_row_lock_waits",
     "Innodb_row_lock_time",
@@ -38,7 +42,7 @@ class Target:
 
 
 class TargetRefused(RuntimeError):
-    """The target looks like the server the traffic came from."""
+    """The target is the server the traffic came from, or one that cannot be used."""
 
 
 def refuse_source(target: Target, servers: set[str]) -> None:
@@ -55,11 +59,43 @@ def refuse_source(target: Target, servers: set[str]) -> None:
             )
 
 
+def refuse_engine(version: str) -> None:
+    """These speak the MySQL protocol, but the read-only session is not a protection there."""
+    if engine := re.search(r"tidb|vitess", version, re.I):
+        raise TargetRefused(f"the target is {engine[0]}, only MySQL is supported")
+
+
 def addresses(host: str) -> set[str]:
     try:
         return {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
     except OSError:
         return set()
+
+
+class _NotSent(ValueError):
+    """The statement never left this client, so the session is still in the captured state."""
+
+
+class _RawTemporal(MySQLProtocol):
+    """Keeps temporal values of prepared statements as sent.
+
+    The driver drops the sign of a negative TIME and turns zero dates into NULL, so different
+    results would look the same.
+    """
+
+    @staticmethod
+    def _parse_binary_timestamp(packet: Any, field_type: Any = None) -> Any:
+        end = packet[0] + 1
+        return packet[end:], bytes(packet[:end])
+
+    @staticmethod
+    def _parse_binary_time(packet: Any) -> Any:
+        end = packet[0] + 1
+        return packet[end:], bytes(packet[:end])
+
+
+def keep_temporal_bytes(connection: Any) -> None:
+    connection._protocol.__class__ = _RawTemporal
 
 
 class Session:
@@ -84,6 +120,7 @@ class Session:
             allow_local_infile=False,
             client_flags=[-ClientFlag.MULTI_STATEMENTS],
         )
+        keep_temporal_bytes(self._conn)
         if not self._allow_writes:
             self._conn.cmd_query("SET SESSION TRANSACTION READ ONLY")
 
@@ -118,6 +155,8 @@ class Session:
                 self._conn.cmd_stmt_close(oldest["statement_id"])
         else:
             self._statements.move_to_end(key)
+        if len(params) != len(statement["parameters"]):
+            raise _NotSent("the statement needs another number of parameters")
         result = self._conn.cmd_stmt_execute(
             statement["statement_id"], params, statement["parameters"]
         )
@@ -133,25 +172,24 @@ class Session:
         return len(rows), rows, [column[0] for column in columns]
 
     def attempt(self, event: Event) -> tuple[int, int, list[Any]]:
-        """Return error number, row count and rows. Reconnect when the session is unusable."""
+        """Return error number, row count and rows. A lost connection ends the session.
+
+        Going on with a new connection would run the rest of a transaction in autocommit, and
+        without the variables, temporary tables and locks of the session.
+        """
         try:
             count, rows, _ = self.run(event)
             return 0, count, rows
         except Error as error:
             number = error.errno or CLIENT_ERROR
             if number in _LOST_CONNECTION or number == CLIENT_ERROR:
-                self._recover()
+                self.dead = True
             return number, 0, []
-        except (UnicodeError, ValueError, OSError):
-            self._recover()
+        except (_NotSent, UnicodeEncodeError):
             return CLIENT_ERROR, 0, []
-
-    def _recover(self) -> None:
-        """Reconnect, or mark the session dead so that the statement's error is still kept."""
-        try:
-            self._reconnect()
-        except Exception:
+        except (UnicodeError, ValueError, OSError):  # the answer was not read to its end
             self.dead = True
+            return CLIENT_ERROR, 0, []
 
     def _reconnect(self) -> None:
         self.close()
@@ -191,36 +229,26 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
     if not runnable:
         raise ValueError("nothing to replay in this capture")
 
-    control = Session(target, allow_writes=False)
+    # Not read-only: some engines fail there, before they can be named. It only reads anyway.
+    control = Session(target, allow_writes=True)
     try:
-        version = control.fetch("SELECT @@version")[0][0]
+        about = control.fetch("SELECT @@version, @@version_comment")[0]
+        refuse_engine(" ".join(map(str, about)))
+        version = about[0]
         before = _status(control)
     finally:
         control.close()
-    outcomes, late, failures = _run_all(runnable, target, allow_writes)
+    outcomes, late, failures = _run_all(runnable, target, allow_writes, notes)
 
-    # From here on a lost connection must not throw away what was measured.
+    # From here on nothing may throw away what was measured.
     status: dict[str, int] = {}
-    try:
-        # A new connection, because the server may have closed one that sat idle during the run.
-        control = Session(target, allow_writes=False)
-        try:
-            after = _status(control)
-        finally:
-            control.close()
-        status = {name: after[name] - before[name] for name in before if name in after}
-    except (Error, OSError):
-        notes["server counters not read, connection lost after the replay"] = 1
     plans: Plans = {}
-    try:
-        # A read-only session refuses to explain a write, so this one follows allow_writes.
-        explainer = Session(target, allow_writes)
+    if not notes[_INTERRUPTED]:
         try:
-            notes["EXPLAIN failed"] = _explain_all(explainer, runnable, kinds, plans)
-        finally:
-            explainer.close()
-    except (Error, OSError):
-        notes["EXPLAIN stopped, connection lost after the replay"] = 1
+            status = _counters(target, before, notes)
+            _read_plans(target, allow_writes, runnable, kinds, plans, notes)
+        except KeyboardInterrupt:
+            notes["interrupted after the replay, counters or plans are missing"] = 1
     notes["read returned another row count than in the capture"] = sum(
         1
         for event in runnable
@@ -257,6 +285,39 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
     }
 
 
+def _counters(target: Target, before: dict[str, int], notes: Counter[str]) -> dict[str, int]:
+    try:
+        # A new connection, because the server may have closed one that sat idle during the run.
+        control = Session(target, allow_writes=False)
+        try:
+            after = _status(control)
+        finally:
+            control.close()
+        return {name: after[name] - before[name] for name in before if name in after}
+    except (Error, OSError):
+        notes["server counters not read, connection lost after the replay"] = 1
+        return {}
+
+
+def _read_plans(
+    target: Target,
+    allow_writes: bool,
+    events: list[Event],
+    kinds: dict[str, str],
+    plans: Plans,
+    notes: Counter[str],
+) -> None:
+    try:
+        # A read-only session refuses to explain a write, so this one follows allow_writes.
+        explainer = Session(target, allow_writes)
+        try:
+            notes["EXPLAIN failed"] = _explain_all(explainer, events, kinds, plans)
+        finally:
+            explainer.close()
+    except (Error, OSError):
+        notes["EXPLAIN stopped, connection lost after the replay"] = 1
+
+
 def _status(session: Session) -> dict[str, int]:
     names = ",".join(f"'{name}'" for name in _STATUS)
     rows = session.fetch(f"SHOW GLOBAL STATUS WHERE Variable_name IN ({names})")
@@ -272,7 +333,7 @@ Plans = dict[int, list[dict[str, str | None]]]
 
 
 def _run_all(
-    events: list[Event], target: Target, allow_writes: bool
+    events: list[Event], target: Target, allow_writes: bool, notes: Counter[str] | None = None
 ) -> tuple[dict[int, Outcome], dict[str, float], int]:
     by_session: dict[str, list[Event]] = {}
     for event in events:
@@ -285,6 +346,7 @@ def _run_all(
         sql: (comparable_result(sql), is_ordered(sql)) for sql in {event.sql for event in events}
     }
     failures: list[str] = []
+    stop = threading.Event()
     lead = 1.0  # connect this many seconds before the first statement is due
     begun: list[tuple[float, float]] = []  # clock and CPU time at the first statement
     origin = time.perf_counter() + lead - events[0].start_us / 1e6
@@ -302,6 +364,8 @@ def _run_all(
                     time.sleep(wait)
                     # Waking up late is the replay client's fault, not the server's.
                     late.append(time.perf_counter() - origin - event.start_us / 1e6)
+                if stop.is_set():
+                    return
                 if not begun:
                     begun.append((time.perf_counter(), time.process_time()))
                 begin = time.perf_counter()
@@ -312,23 +376,34 @@ def _run_all(
                 digest = fingerprint(rows, ordered) if comparable and not errno else ""
                 outcomes[event.id] = (spent, errno, count, digest)
                 if session.dead:
-                    failures.append("could not reconnect")
+                    failures.append("connection lost")
                     return
         except Exception as error:  # a thread must never disappear without being counted
             failures.append(type(error).__name__)
         finally:
             session.close()
 
-    threads = []
-    for own in sorted(by_session.values(), key=lambda items: items[0].start_us):
-        wait = origin + own[0].start_us / 1e6 - lead - time.perf_counter()
-        if wait > 0:
-            time.sleep(wait)
-        thread = threading.Thread(target=work, args=(own,), daemon=True)
-        thread.start()
-        threads.append(thread)
-    for thread in threads:
-        thread.join()
+    threads: list[threading.Thread] = []
+    try:
+        for own in sorted(by_session.values(), key=lambda items: items[0].start_us):
+            wait = origin + own[0].start_us / 1e6 - lead - time.perf_counter()
+            if wait > 0:
+                time.sleep(wait)
+            thread = threading.Thread(target=work, args=(own,), daemon=True)
+            thread.start()
+            threads.append(thread)
+        for thread in threads:
+            thread.join()
+    except KeyboardInterrupt:
+        stop.set()
+        limit = time.perf_counter() + _GRACE
+        for thread in threads:
+            thread.join(max(0.0, limit - time.perf_counter()))
+        failures.append("interrupted")
+        if notes is not None:
+            notes[_INTERRUPTED] = 1
+    # Copies, because a statement that outlived the grace time may still add its result.
+    outcomes, late, behind = dict(outcomes), list(late), list(behind)
     clock, cpu = begun[0] if begun else (0.0, 0.0)
     busy = (time.process_time() - cpu) / (time.perf_counter() - clock) if begun else 0.0
     late.sort()

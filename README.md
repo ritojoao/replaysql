@@ -100,13 +100,13 @@ For a slow log, `replay` also needs the address of the server it came from:
 replaysql replay replay.log --source prod-db:3306 --host new --user replay -o new.json
 ```
 
-`--repeat` takes a second replay on a server equal to the base. It is used as the noise level: latency must be worse than both, and a result or row count that already differs between those two is not reported. An error seen in the repeat is reported only when it is 2 times as frequent on the new server (`--ratio`). Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it. On a busy machine, equal servers can still show a higher p95 on short statements. If only the p95 grew, replay again before you trust it.
+`--repeat` takes a second replay on a server equal to the base, with the same version and the same `--allow-writes`. It is used as the noise level: latency must be worse than both, and a result or row count that already differs between those two is not reported. An error seen in the repeat is reported only when it is 2 times as frequent on the new server (`--ratio`). Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it. On a busy machine, equal servers can still show a higher p95 on short statements. If only the p95 grew, replay again before you trust it.
 
 Replayed writes change the data. Restore the backup before you replay again on the same server.
 
 A statement is slower when its median, or its p95 with 20 executions or more, grows by 2 times and by 1 ms. It needs 5 executions. With fewer, a slow statement is listed as `MAYBE SLOWER` and does not change the exit code. Change this with `--ratio`, `--min-ms` and `--min-count`.
 
-`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections. `replay` does the same. `compare` also exits with 2 when every read and write failed on the base, because then nothing was tested. A statement that fails on both sides, with no error in the capture, is listed as `FAILED ON BOTH SIDES` and does not change the exit code. A changed plan alone is reported but is not a regression.
+`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections, a connection was lost or you pressed Ctrl-C. `replay` does the same. `compare` also exits with 2 when every read and write failed on the base, because then nothing was tested. A statement that fails on both sides, with no error in the capture, is listed as `FAILED ON BOTH SIDES`. When none of its executions worked and there is no regression, `compare` exits with 2, because that statement was not tested. A changed plan alone is reported but is not a regression.
 
 Different results count as a regression only when both replays were read-only. When writes are replayed, a read can run just before or just after a write of another session, so the difference is reported but does not change the exit code.
 
@@ -114,10 +114,12 @@ Different results count as a regression only when both replays were read-only. W
 
 - Replay is read-only by default: writes are skipped and sessions are set to read only. `--allow-writes` turns this off.
 - It refuses a target with the same address and port as a server in the capture. A slow log does not hold that address, so `replay` stops until you give it with `--source`. It also stops when that name does not resolve. This check cannot see through a tunnel, a proxy or another DNS name, so check the host yourself. If a server name in a ProxySQL log does not resolve on your machine, only the name is compared, and a note says so.
+- It refuses TiDB and Vitess, which it finds by the version text of the server. This was tested with sample version texts, not with real servers.
+- A session that loses its connection stops. It does not continue on a new connection, because the rest of a transaction would run without its start.
 - `CALL`, `KILL`, `SET GLOBAL`, `PREPARE ... FROM`, changes to accounts, roles, servers and resource groups, and other administrative statements never run. A statement that cannot be read with certainty, for example with an open quote, counts as a write.
 - Give the replay user only the grants it needs. A read-only session does not stop `SET GLOBAL`, so this is your second protection.
 - The password is read only from the environment.
-- Reports and result files hold statements without their literal values. Table and column names stay.
+- Reports and result files hold statements without their literal values. Table and column names stay. Only the owner can read the result file.
 
 ## Limits
 
@@ -131,6 +133,8 @@ Different results count as a regression only when both replays were read-only. W
 - A deadlock or lock timeout that happens only on the new server is reported as a new error, even if it was chance. Run the replay again to confirm.
 - The client is one Python process. The report warns when the replay runs behind the captured pace and shows how much CPU the client used. High traffic has not been measured.
 - Slow query log: `PREPARE ... FROM` is skipped because the log drops its text. The statement run by `EXECUTE` is logged in full and is replayed.
+- Slow query log: the format has no mark for the end of a statement, so a value can hold text that looks like another entry. When the end is not certain, the entries are skipped and counted. A statement with an open quote can take the entries after it with it.
+- Slow query log: with `NO_BACKSLASH_ESCAPES`, a capture is read safely only when it shows a sign of that mode: its name, or a value that ends in a backslash. Without a sign, a crafted value that holds a slow log entry could still be replayed. Do not replay such a capture with `--allow-writes`. With a sign, many entries can be skipped.
 - Slow query log: a connection reset is replayed as a `ROLLBACK`. Session variables and temporary tables are not cleared.
 - Slow query log: a session without a default database is replayed with the last one written to the file, because the log does not show the difference.
 - Slow query log: the time of each statement is the logged end minus its duration.

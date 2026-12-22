@@ -16,17 +16,10 @@ def events(count):
 
 
 def test_lost_connection_keeps_the_error_and_ends_the_session(monkeypatch):
-    connects = []
-
-    def connect(self):
-        connects.append(1)
-        if len(connects) > 1:
-            raise OperationalError(errno=2003)
-
     def run(self, event, prefix=""):
         raise OperationalError(errno=2013)
 
-    monkeypatch.setattr(Session, "_connect", connect)
+    monkeypatch.setattr(Session, "_connect", lambda self: None)
     monkeypatch.setattr(Session, "run", run)
     monkeypatch.setattr(Session, "close", lambda self: None)
     outcomes, _, failures = _run_all(events(3), TARGET, False)
