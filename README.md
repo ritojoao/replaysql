@@ -2,7 +2,7 @@
 
 Replay captured MySQL traffic on two servers and see what an upgrade changes: latency, plans, row locks, errors and results.
 
-MySQL only today, captured with ProxySQL.
+MySQL only today. It reads ProxySQL JSON logs and the MySQL slow query log.
 
 Status: alpha. It has been tested in Docker with synthetic traffic, not in production.
 
@@ -23,7 +23,7 @@ Row lock waits went from 40 to 160. The same traffic on 8.4.13 showed no regress
 
 ## How it works
 
-1. ProxySQL writes the traffic to a JSON log, with the parameters of prepared statements.
+1. ProxySQL or the MySQL slow query log records the traffic, with the values of prepared statements.
 2. You restore the same backup on two or three servers, away from production.
 3. `replay` sends the traffic to each server. Each captured session gets its own connection and keeps its order and pace.
 4. `compare` matches the same executions on both sides and writes a Markdown report.
@@ -39,6 +39,18 @@ uv run replaysql --version
 
 ## Capture
 
+**Both logs hold real values from your queries.** Treat them like a copy of the database.
+
+Take the backup as close as possible to the start of the capture.
+
+| | ProxySQL | Slow query log |
+|---|---|---|
+| Prepared statements | replayed as prepared statements | replayed as text, with the values in place |
+| Errors of the original run | yes | only with `log_slow_extra=ON`, and never syntax errors |
+| Address of the source server | in the log | you give it with `--source` |
+
+### ProxySQL
+
 In the ProxySQL admin interface (tested with 3.0.14):
 
 ```sql
@@ -49,9 +61,27 @@ SET mysql-eventslog_default_log=1;
 LOAD MYSQL VARIABLES TO RUNTIME;
 ```
 
-**The log holds real values from your queries.** Treat it like a copy of the database. Set `mysql-eventslog_default_log=0` and load the variables again when you have enough traffic.
+Set `mysql-eventslog_default_log=0` and load the variables again when you have enough traffic.
 
-Take the backup as close as possible to the start of the capture.
+### Slow query log
+
+Tested with the file format of MySQL 8.0.41 and 8.4.13. On the source server, write down the current values first, then:
+
+```sql
+SET GLOBAL slow_query_log_file='/var/lib/mysql/replay.log';
+SET GLOBAL log_slow_extra=ON;
+SET GLOBAL log_slow_admin_statements=ON;
+SET GLOBAL long_query_time=0;
+SET GLOBAL slow_query_log=ON;
+```
+
+Check that `log_output` includes `FILE` and that `min_examined_row_limit` is 0. Without `log_slow_admin_statements`, `ALTER TABLE` and `CREATE INDEX` are missing from the log.
+
+**This logs almost every statement.** It adds work to the server and the file can grow fast. Watch the disk, keep the capture short and put the old values back at the end.
+
+`long_query_time` changes only for new connections. Connections that are already open, such as those of a pool, keep the old value until they reconnect.
+
+With a higher `long_query_time` the capture is partial: `BEGIN`, `COMMIT` and fast writes are missing. `inspect` prints the fastest statement so you can check this.
 
 ## Replay and compare
 
@@ -62,6 +92,12 @@ replaysql replay events.* --host old-1 --user replay --allow-writes -o old-1.jso
 replaysql replay events.* --host old-2 --user replay --allow-writes -o old-2.json
 replaysql replay events.* --host new --user replay --allow-writes -o new.json
 replaysql compare old-1.json new.json --repeat old-2.json > report.md
+```
+
+For a slow log, `replay` also needs the address of the server it came from:
+
+```bash
+replaysql replay replay.log --source prod-db:3306 --host new --user replay -o new.json
 ```
 
 `--repeat` takes a second replay on a server equal to the base. It is used as the noise level: latency must be worse than both, and a result, row count or error that already differs between those two is not reported. Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it.
@@ -77,15 +113,15 @@ Different results count as a regression only when both replays were read-only. W
 ## Safety
 
 - Replay is read-only by default: writes are skipped and sessions are set to read only. `--allow-writes` turns this off.
-- It refuses a target with the same address and port as a server in the capture. This cannot see through a tunnel, a proxy or another DNS name, so check the host yourself.
+- It refuses a target with the same address and port as a server in the capture. A slow log does not hold that address, so `replay` stops until you give it with `--source`. It also stops when that name does not resolve. This check cannot see through a tunnel, a proxy or another DNS name, so check the host yourself.
 - `CALL`, `KILL`, `SET GLOBAL`, account changes and other administrative statements never run.
 - The password is read only from the environment.
 - Reports and result files hold statements without their literal values. Table and column names stay.
 
 ## Limits
 
-- Unsigned integers in prepared statements: ProxySQL logs them as signed, so 200 can arrive as `-56`. The log does not say which one it was. If your negative values are really unsigned, use `--unsigned-ints`, which applies to all of them. The report counts these values.
-- `FLOAT` and `DOUBLE` parameters: ProxySQL logs six decimals, so small digits can be lost. The report counts these too.
+- Unsigned integers in prepared statements, ProxySQL only: ProxySQL logs them as signed, so 200 can arrive as `-56`. The log does not say which one it was. If your negative values are really unsigned, use `--unsigned-ints`, which applies to all of them. The report counts these values.
+- `FLOAT` and `DOUBLE` parameters, ProxySQL only: ProxySQL logs six decimals, so small digits can be lost. The report counts these too.
 - Transactions that were open when the capture began are replayed without their first statements.
 - Order is kept inside each session. Between sessions only the timing is kept, so lock conflicts can differ from run to run.
 - A slow server delays the later statements of the same session.
@@ -93,23 +129,28 @@ Different results count as a regression only when both replays were read-only. W
 - Each captured client session opens one connection. ProxySQL may have used fewer, so raise `max_connections` on the target if needed.
 - A deadlock or lock timeout that happens only on the new server is reported as a new error, even if it was chance. Run the replay again to confirm.
 - The client is one Python process. The report warns when the client itself runs late. High traffic has not been measured.
-- Only ProxySQL JSON logs are supported.
+- Slow query log: `PREPARE ... FROM` is skipped because the log drops its text. The statement run by `EXECUTE` is logged in full and is replayed.
+- Slow query log: a connection reset is replayed as a `ROLLBACK`. Session variables and temporary tables are not cleared.
+- Slow query log: a session without a default database is replayed with the last one written to the file, because the log does not show the difference.
+- Slow query log: the time of each statement is the logged end minus its duration.
+- Slow query log: MySQL 5.7, MariaDB, Percona Server and managed services such as RDS have not been tested. Entries in another format are skipped and counted.
 
 ## Similar tools
 
-- [sql-replay](https://github.com/Bowen-Tang/sql-replay) replays MySQL and TiDB slow logs and compares response times and errors. Use it when you have a slow log and no ProxySQL. It can also change the replay speed.
+- [sql-replay](https://github.com/Bowen-Tang/sql-replay) replays MySQL and TiDB slow logs and compares response times and errors. It can also change the replay speed, which replaysql cannot.
 - [sqlreplayer](https://github.com/luijianfie/sqlreplayer) reads the general log, the slow log or CSV and replays the statements on several servers.
 
-replaysql starts from ProxySQL logs, which keep prepared statement parameters. It also compares plans, row lock waits and result rows, and uses a second base server to measure noise. These notes come from the documentation of each project in December 2026, not from a benchmark.
+replaysql also reads ProxySQL logs, which keep prepared statement parameters. It compares plans, row lock waits and result rows, and uses a second base server to measure noise. These notes come from the documentation of each project in December 2026, not from a benchmark.
 
 ## Development
 
 ```bash
 uv run ruff check . && uv run mypy && uv run pytest
 bash scripts/test-docker.sh
+bash scripts/test-slowlog.sh
 ```
 
-The Docker test starts six MySQL servers and one ProxySQL, and removes them at the end. Set `DISK=1` to keep the data on disk instead of in memory.
+The first Docker test starts six MySQL servers and one ProxySQL. The second captures with the slow log and starts five MySQL servers. Both remove them at the end. In the first, set `DISK=1` to keep the data on disk instead of in memory.
 
 ## License
 

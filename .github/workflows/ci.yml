@@ -28,8 +28,11 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     needs: unit
+    strategy:
+      matrix:
+        script: [test-docker, test-slowlog]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked
-      - run: bash scripts/test-docker.sh
+      - run: bash scripts/${{ matrix.script }}.sh

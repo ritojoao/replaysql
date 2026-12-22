@@ -11,9 +11,10 @@ from pathlib import Path
 from mysql.connector.errors import Error
 
 from . import __version__
-from .capture import classify, load
+from .capture import Capture, classify, load
 from .compare import compare, render
-from .replay import FORMAT, Target, TargetRefused, is_incomplete, replay
+from .replay import FORMAT, Target, TargetRefused, addresses, is_incomplete, replay
+from .slowlog import is_slow_log, load_slow_log
 
 PASSWORD = "REPLAYSQL_PASSWORD"
 
@@ -26,16 +27,21 @@ def _parser() -> argparse.ArgumentParser:
     inspect = commands.add_parser("inspect", help="show what a capture holds")
     run = commands.add_parser("replay", help="replay a capture on one server")
     for command in (inspect, run):
-        command.add_argument("capture", nargs="+", type=Path, help="ProxySQL JSON event logs")
+        command.add_argument("capture", nargs="+", type=Path, help="logs, format is detected")
         command.add_argument("--only-user", help="keep only this captured user")
         command.add_argument(
             "--unsigned-ints",
             action="store_true",
-            help="read negative integer parameters as wrapped unsigned values",
+            help="ProxySQL only: read negative integer parameters as wrapped unsigned values",
         )
     run.add_argument("--host", required=True)
     run.add_argument("--port", type=int, default=3306)
     run.add_argument("--user", required=True, help=f"the password is read from {PASSWORD}")
+    run.add_argument(
+        "--source",
+        metavar="HOST:PORT",
+        help="server the log came from, never replayed on; required for a slow log",
+    )
     run.add_argument("--allow-writes", action="store_true", help="also replay writes")
     run.add_argument("--label", help="name shown in the report")
     run.add_argument("-o", "--output", type=Path, required=True)
@@ -52,12 +58,23 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _load(args: argparse.Namespace) -> Capture:
+    slow = {is_slow_log(path) for path in args.capture}
+    if len(slow) > 1:
+        raise ValueError("slow logs and ProxySQL logs cannot be mixed")
+    if True not in slow:
+        return load(args.capture, args.only_user, args.unsigned_ints)
+    if args.unsigned_ints:
+        raise ValueError("--unsigned-ints is only for ProxySQL logs")
+    return load_slow_log(args.capture, args.only_user)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "compare":
             return _compare(args)
-        capture = load(args.capture, args.only_user, args.unsigned_ints)
+        capture = _load(args)
         if args.command == "inspect":
             kinds: dict[str, int] = {}
             for event in capture.events:
@@ -65,10 +82,20 @@ def main(argv: list[str] | None = None) -> int:
                 kinds[kind] = kinds.get(kind, 0) + 1
             print(f"events: {len(capture.events)}  sessions: {len(capture.sessions())}")
             print(f"kinds: {kinds}\nservers: {sorted(capture.servers)}")
+            if capture.events:
+                fastest = min(event.duration_us for event in capture.events) / 1e3
+                print(f"fastest statement: {fastest:.3f} ms")
             print(f"notes: {dict(capture.notes)}")
             return 0
         if PASSWORD not in os.environ:
             raise ValueError(f"set {PASSWORD}")
+        if args.source:
+            host, _, port = args.source.rpartition(":")
+            if not host or not port.isdigit():
+                raise ValueError("--source must be host:port")
+            if not addresses(host):
+                raise ValueError(f"cannot resolve --source {host}, give its IP address")
+            capture.servers.add(args.source)
         target = Target(args.host, args.port, args.user, os.environ[PASSWORD])
         label = args.label or f"{args.host}:{args.port}"
         result = replay(capture, target, allow_writes=args.allow_writes, label=label)

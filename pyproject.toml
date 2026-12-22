@@ -5,7 +5,7 @@ description = "Replay captured MySQL traffic on two servers and explain what an 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-keywords = ["mysql", "proxysql", "upgrade", "replay", "regression", "dba"]
+keywords = ["mysql", "proxysql", "slow-query-log", "upgrade", "replay", "regression", "dba"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: System Administrators",

@@ -96,7 +96,7 @@ def test_classify(sql, kind):
 
 def test_shape_hides_values():
     sql = "select * from t where a='it''s' and b in (1, 2,3) and c=\"x\\\"y\" -- tail"
-    assert shape(sql) == "select * from t where a=? and b in (?, ...) and c=? -- tail"
+    assert shape(sql) == "select * from t where a=? and b in (?, ...) and c=?"
 
 
 @pytest.mark.parametrize(
@@ -127,3 +127,8 @@ def test_unsigned_integers_are_logged_as_negative():
 def test_text_types_are_not_hex():
     assert decode_param("VARCHAR", "0x41") == b"0x41"
     assert decode_param("JSON", '{"a": 1}') == b'{"a": 1}'
+
+
+def test_empty_comment_does_not_hide_the_next_line():
+    assert classify("--\ndelete from t\nwhere id=1") == "write"
+    assert classify("--\nset global x=1\n-- \nselect 1") == "never"

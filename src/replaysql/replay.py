@@ -42,16 +42,16 @@ class TargetRefused(RuntimeError):
 
 
 def refuse_source(target: Target, servers: set[str]) -> None:
-    ours = _addresses(target.host)
+    ours = addresses(target.host)
     for server in servers:
         host, _, port = server.rpartition(":")
-        if port == str(target.port) and (host == target.host or ours & _addresses(host)):
+        if port == str(target.port) and (host == target.host or ours & addresses(host)):
             raise TargetRefused(
                 f"{target.host}:{target.port} is the server this traffic was captured from"
             )
 
 
-def _addresses(host: str) -> set[str]:
+def addresses(host: str) -> set[str]:
     try:
         return {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
     except OSError:
@@ -161,6 +161,8 @@ def fingerprint(rows: list[Any], ordered: bool) -> str:
 
 
 def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) -> dict[str, Any]:
+    if capture.needs_source and not capture.servers:
+        raise TargetRefused("this log does not name its server, so give the source as host:port")
     refuse_source(target, capture.servers)
     notes = Counter(capture.notes)
     allowed = {"read", "session"} | ({"write"} if allow_writes else set())

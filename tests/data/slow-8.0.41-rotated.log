@@ -1,0 +1,177 @@
+/usr/sbin/mysqld, Version: 8.0.41 (MySQL Community Server - GPL). started with:
+Tcp port: 3306  Unix socket: /var/run/mysqld/mysqld.sock
+Time                 Id Command    Argument
+# Time: 2026-12-22T04:51:30.097252Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    13
+# Query_time: 0.002003  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+set global slow_query_log_file='/tmp/s2.log';
+# Time: 2026-12-22T04:51:30.098057-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    13
+# Query_time: 0.000081  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+set global log_timestamps=SYSTEM;
+# Time: 2026-12-22T04:51:30.098864-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    13
+# Query_time: 0.000067  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+set global time_zone='+02:00';
+# Time: 2026-12-22T04:51:30.110819-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000090  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+use d1;
+SET timestamp=1797915090;
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci';
+# Time: 2026-12-22T04:51:30.111537-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000074  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET @@session.autocommit = ON;
+# Time: 2026-12-22T04:51:30.124420-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    15
+# Query_time: 0.000085  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci';
+# Time: 2026-12-22T04:51:30.125206-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    15
+# Query_time: 0.000059  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET @@session.autocommit = ON;
+# Time: 2026-12-22T04:51:30.137354-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    16
+# Query_time: 0.000071  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+use d 2;
+SET timestamp=1797915090;
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci';
+# Time: 2026-12-22T04:51:30.138042-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    16
+# Query_time: 0.000059  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET @@session.autocommit = ON;
+# Time: 2026-12-22T04:51:30.150108-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    17
+# Query_time: 0.000105  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci';
+# Time: 2026-12-22T04:51:30.150872-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    17
+# Query_time: 0.000070  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET @@session.autocommit = ON;
+# Time: 2026-12-22T04:51:30.151678-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000120  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+use d1;
+SET timestamp=1797915090;
+set session binlog_format=STATEMENT;
+# Time: 2026-12-22T04:51:30.152397-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    15
+# Query_time: 0.000061  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+set session binlog_format=STATEMENT;
+# Time: 2026-12-22T04:51:30.152978-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000074  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select 'x1';
+# Time: 2026-12-22T04:51:30.153648-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    15
+# Query_time: 0.000055  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select 'y1';
+# Time: 2026-12-22T04:51:30.154306-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    16
+# Query_time: 0.000084  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+use d 2;
+SET timestamp=1797915090;
+select 'z1';
+# Time: 2026-12-22T04:51:30.155005-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    17
+# Query_time: 0.000060  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select 'n1';
+# Time: 2026-12-22T04:51:30.155746-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000075  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+use d1;
+SET timestamp=1797915090;
+select 'x2';
+# Time: 2026-12-22T04:51:30.156855-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000550  Lock_time: 0.000004 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+insert into t(s) values('i');
+# Time: 2026-12-22T04:51:30.157591-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000228  Lock_time: 0.000001 Rows_sent: 0  Rows_examined: 1
+SET timestamp=1797915090;
+insert into t(s) select last_insert_id();
+# Time: 2026-12-22T04:51:30.158179-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000055  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select last_insert_id();
+/usr/sbin/mysqld, Version: 8.0.41 (MySQL Community Server - GPL). started with:
+Tcp port: 3306  Unix socket: /var/run/mysqld/mysqld.sock
+Time                 Id Command    Argument
+# Time: 2026-12-22T04:51:30.163792-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    13
+# Query_time: 0.005027  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+flush slow logs;
+# Time: 2026-12-22T04:51:30.164449-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000053  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+use d1;
+SET timestamp=1797915090;
+select 'x3';
+# Time: 2026-12-22T04:51:30.164990-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    15
+# Query_time: 0.000070  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select 'y3';
+# Time: 2026-12-22T04:51:30.165508-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    17
+# Query_time: 0.000052  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select 'n3';
+# Time: 2026-12-22T04:51:30.165976-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000028  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+# administrator command: Reset Connection;
+# Time: 2026-12-22T04:51:30.166450-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000052  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci';
+# Time: 2026-12-22T04:51:30.166870-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000038  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET @@session.autocommit = ON;
+# Time: 2026-12-22T04:51:30.167316-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    14
+# Query_time: 0.000035  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select 'x4';
+# Time: 2026-12-22T04:51:30.177607-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    18
+# Query_time: 0.000043  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci';
+# Time: 2026-12-22T04:51:30.178008-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    18
+# Query_time: 0.000029  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0
+SET timestamp=1797915090;
+SET @@session.autocommit = ON;
+# Time: 2026-12-22T04:51:30.178402-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    18
+# Query_time: 0.000043  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select 'm1';
+# Time: 2026-12-22T04:51:30.178451-00:00
+# User@Host: root[root] @  [172.17.0.1]  Id:    18
+# Query_time: 0.000035  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1
+SET timestamp=1797915090;
+select 'm2';

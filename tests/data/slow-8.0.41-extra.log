@@ -1,0 +1,282 @@
+/usr/sbin/mysqld, Version: 8.0.41 (MySQL Community Server - GPL). started with:
+Tcp port: 3306  Unix socket: /var/run/mysqld/mysqld.sock
+Time                 Id Command    Argument
+# Time: 2026-12-22T04:48:28.368804Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000040  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 55 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.368764Z End: 2026-12-22T04:48:28.368804Z
+use d1;
+SET timestamp=1797914908;
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci';
+# Time: 2026-12-22T04:48:28.369177Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000033  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 36 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.369144Z End: 2026-12-22T04:48:28.369177Z
+SET timestamp=1797914908;
+SET @@session.autocommit = ON;
+# Time: 2026-12-22T04:48:28.371267Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.001752  Lock_time: 0.000004 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 87 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 20 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.369515Z End: 2026-12-22T04:48:28.371267Z
+SET timestamp=1797914908;
+create table t(id int primary key auto_increment,s varchar(200),b varbinary(50));
+# Time: 2026-12-22T04:48:28.373855Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.002241  Lock_time: 0.000002 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 45 Bytes_sent: 50 Read_first: 0 Read_last: 0 Read_key: 13 Read_next: 11 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.371614Z End: 2026-12-22T04:48:28.373855Z
+SET timestamp=1797914908;
+insert into t(s) values('one'),('two');
+# Time: 2026-12-22T04:48:28.374362Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000043  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 37 Bytes_sent: 85 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.374319Z End: 2026-12-22T04:48:28.374362Z
+SET timestamp=1797914908;
+select 1 /* multi
+line */,
+ 2;
+# Time: 2026-12-22T04:48:28.374825Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000028  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 117 Bytes_sent: 151 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.374797Z End: 2026-12-22T04:48:28.374825Z
+SET timestamp=1797914908;
+select 'x
+# Time: 2026-01-01T00:00:00.000000Z
+# User@Host: a[a] @  [1.1.1.1]  Id: 9
+# Query_time: 1 y;
+z' as v;
+# Time: 2026-12-22T04:48:28.375242Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000027  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 58 Bytes_sent: 138 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.375215Z End: 2026-12-22T04:48:28.375242Z
+SET timestamp=1797914908;
+select 'line;
+use mysql;
+SET timestamp=1;
+select 3';
+# Time: 2026-12-22T04:48:28.375607Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000022  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 30 Bytes_sent: 56 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.375585Z End: 2026-12-22T04:48:28.375607Z
+SET timestamp=1797914908;
+# lead comment
+select 4;
+# Time: 2026-12-22T04:48:28.376096Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000030  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 23 Bytes_sent: 56 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.376066Z End: 2026-12-22T04:48:28.376096Z
+SET timestamp=1797914908;
+-- lead
+select 5;
+# Time: 2026-12-22T04:48:28.676854Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.300376  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 24 Bytes_sent: 65 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.376478Z End: 2026-12-22T04:48:28.676854Z
+SET timestamp=1797914908;
+select sleep(0.3);
+# Time: 2026-12-22T04:48:28.678916Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000254  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 1054 Killed: 0 Bytes_received: 25 Bytes_sent: 50 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.678662Z End: 2026-12-22T04:48:28.678916Z
+SET timestamp=1797914908;
+select nope from t;
+# Time: 2026-12-22T04:48:28.681627Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000750  Lock_time: 0.000005 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 40 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.680877Z End: 2026-12-22T04:48:28.681627Z
+SET timestamp=1797914908;
+insert into t(b) values('\0ÿ\'');
+# Time: 2026-12-22T04:48:28.682290Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000041  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 31 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2001-09-09T01:46:40.000000Z End: 2001-09-09T01:46:40.000041Z
+SET timestamp=1000000000;
+set timestamp=1000000000;
+# Time: 2026-12-22T04:48:28.683096Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000171  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 19 Bytes_sent: 78 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2001-09-09T01:46:40.000000Z End: 2001-09-09T01:46:40.000171Z
+SET timestamp=1000000000;
+select now();
+# Time: 2026-12-22T04:48:28.686320Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000100  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 28 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2001-09-09T01:46:40.000000Z End: 2001-09-09T01:46:40.000100Z
+SET timestamp=1000000000;
+set timestamp=default;
+# Time: 2026-12-22T04:48:28.687047Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000093  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 15 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.686954Z End: 2026-12-22T04:48:28.687047Z
+SET timestamp=1797914908;
+set @u=5;
+# Time: 2026-12-22T04:48:28.687618Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000098  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 16 Bytes_sent: 57 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.687520Z End: 2026-12-22T04:48:28.687618Z
+SET timestamp=1797914908;
+select @u;
+# Time: 2026-12-22T04:48:28.688306Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000200  Lock_time: 0.000003 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 8 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 1 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.688106Z End: 2026-12-22T04:48:28.688306Z
+use d 2;
+SET timestamp=1797914908;
+# administrator command: Init DB;
+# Time: 2026-12-22T04:48:28.688872Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000095  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 24 Bytes_sent: 67 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.688777Z End: 2026-12-22T04:48:28.688872Z
+SET timestamp=1797914908;
+select database();
+# Time: 2026-12-22T04:48:28.689356Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000063  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 13 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.689293Z End: 2026-12-22T04:48:28.689356Z
+use d1;
+SET timestamp=1797914908;
+use d1;
+# Time: 2026-12-22T04:48:28.689734Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000041  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 24 Bytes_sent: 66 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.689693Z End: 2026-12-22T04:48:28.689734Z
+SET timestamp=1797914908;
+select database();
+# Time: 2026-12-22T04:48:28.690631Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000453  Lock_time: 0.000003 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 39 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.690178Z End: 2026-12-22T04:48:28.690631Z
+SET timestamp=1797914908;
+insert into t(s) values('after');
+# Time: 2026-12-22T04:48:28.691277Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000085  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 30 Bytes_sent: 71 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.691192Z End: 2026-12-22T04:48:28.691277Z
+SET timestamp=1797914908;
+select last_insert_id();
+# Time: 2026-12-22T04:48:28.691762Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000022  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 5 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.691740Z End: 2026-12-22T04:48:28.691762Z
+SET timestamp=1797914908;
+# administrator command: Ping;
+# Time: 2026-12-22T04:48:28.692940Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000710  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 40 Bytes_sent: 122 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.692230Z End: 2026-12-22T04:48:28.692940Z
+SET timestamp=1797914908;
+# administrator command: Prepare;
+# Time: 2026-12-22T04:48:28.693556Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000026  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 9 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.693530Z End: 2026-12-22T04:48:28.693556Z
+SET timestamp=1797914908;
+# administrator command: Reset stmt;
+# Time: 2026-12-22T04:48:28.694349Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000322  Lock_time: 0.000003 Rows_sent: 0  Rows_examined: 4 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 41 Bytes_sent: 57 Read_first: 0 Read_last: 0 Read_key: 1 Read_next: 4 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.694027Z End: 2026-12-22T04:48:28.694349Z
+SET timestamp=1797914908;
+select id from t where s='o\'ne\\?\n# Time: x' and id>0;
+# Time: 2026-12-22T04:48:28.694929Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000007  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 4 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 9 Bytes_sent: 0 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.694922Z End: 2026-12-22T04:48:28.694929Z
+SET timestamp=1797914908;
+# administrator command: Close stmt;
+# Time: 2026-12-22T04:48:28.695042Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000060  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 31 Bytes_sent: 95 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.694982Z End: 2026-12-22T04:48:28.695042Z
+SET timestamp=1797914908;
+# administrator command: Prepare;
+# Time: 2026-12-22T04:48:28.695499Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000021  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 9 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.695478Z End: 2026-12-22T04:48:28.695499Z
+SET timestamp=1797914908;
+# administrator command: Reset stmt;
+# Time: 2026-12-22T04:48:28.696126Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000156  Lock_time: 0.000002 Rows_sent: 0  Rows_examined: 4 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 23 Bytes_sent: 57 Read_first: 1 Read_last: 0 Read_key: 1 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 5 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.695970Z End: 2026-12-22T04:48:28.696126Z
+SET timestamp=1797914908;
+select id from t where b='\0ÿ';
+# Time: 2026-12-22T04:48:28.696558Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000005  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 4 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 9 Bytes_sent: 0 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.696553Z End: 2026-12-22T04:48:28.696558Z
+SET timestamp=1797914908;
+# administrator command: Close stmt;
+# Time: 2026-12-22T04:48:28.696641Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000067  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 35 Bytes_sent: 79 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.696574Z End: 2026-12-22T04:48:28.696641Z
+SET timestamp=1797914908;
+# administrator command: Prepare;
+# Time: 2026-12-22T04:48:28.697101Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000018  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 9 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.697083Z End: 2026-12-22T04:48:28.697101Z
+SET timestamp=1797914908;
+# administrator command: Reset stmt;
+# Time: 2026-12-22T04:48:28.697766Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000256  Lock_time: 0.000002 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 27 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.697510Z End: 2026-12-22T04:48:28.697766Z
+SET timestamp=1797914908;
+insert into t(s,b) values(NULL,'ÿ\'\n');
+# Time: 2026-12-22T04:48:28.698262Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000081  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 51 Bytes_sent: 30 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.698181Z End: 2026-12-22T04:48:28.698262Z
+SET timestamp=1797914908;
+PREPARE p FROM ...;
+# Time: 2026-12-22T04:48:28.698712Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000062  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 15 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.698650Z End: 2026-12-22T04:48:28.698712Z
+SET timestamp=1797914908;
+set @z=1;
+# Time: 2026-12-22T04:48:28.699268Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000131  Lock_time: 0.000002 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 25 Bytes_sent: 63 Read_first: 0 Read_last: 0 Read_key: 1 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.699137Z End: 2026-12-22T04:48:28.699268Z
+SET timestamp=1797914908;
+select id from t where id=1;
+# Time: 2026-12-22T04:48:28.699781Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000045  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 27 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.699736Z End: 2026-12-22T04:48:28.699781Z
+SET timestamp=1797914908;
+deallocate prepare p;
+# Time: 2026-12-22T04:48:28.705757Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.005507  Lock_time: 0.000014 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 58 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 69 Read_next: 261 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.700250Z End: 2026-12-22T04:48:28.705757Z
+SET timestamp=1797914908;
+CREATE USER IF NOT EXISTS 'zz'@'%' IDENTIFIED BY <secret>;
+# Time: 2026-12-22T04:48:28.707182Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000593  Lock_time: 0.000003 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 79 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 1 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.706589Z End: 2026-12-22T04:48:28.707182Z
+SET timestamp=1797914908;
+create procedure pr() begin select 7; update t set s='p' where id=1; end;
+# Time: 2026-12-22T04:48:28.707711Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000021  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 5 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.707690Z End: 2026-12-22T04:48:28.707711Z
+SET timestamp=1797914908;
+# administrator command: Ping;
+# Time: 2026-12-22T04:48:28.709164Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000843  Lock_time: 0.000002 Rows_sent: 1  Rows_examined: 2 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 16 Bytes_sent: 67 Read_first: 0 Read_last: 0 Read_key: 3 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.708804Z End: 2026-12-22T04:48:28.709647Z
+SET timestamp=1797914908;
+CALL pr();
+# Time: 2026-12-22T04:48:28.709900Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000025  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 2 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 5 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.709875Z End: 2026-12-22T04:48:28.709900Z
+SET timestamp=1797914908;
+# administrator command: Ping;
+# Time: 2026-12-22T04:48:28.710534Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000054  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 12 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.710480Z End: 2026-12-22T04:48:28.710534Z
+SET timestamp=1797914908;
+begin;
+# Time: 2026-12-22T04:48:28.711531Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000521  Lock_time: 0.000003 Rows_sent: 0  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 36 Bytes_sent: 52 Read_first: 0 Read_last: 0 Read_key: 1 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.711010Z End: 2026-12-22T04:48:28.711531Z
+SET timestamp=1797914908;
+update t set s='q' where id=2;
+# Time: 2026-12-22T04:48:28.712999Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000430  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 13 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.712569Z End: 2026-12-22T04:48:28.712999Z
+SET timestamp=1797914908;
+commit;
+# Time: 2026-12-22T04:48:28.713838Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000090  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 22 Bytes_sent: 66 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.713748Z End: 2026-12-22T04:48:28.713838Z
+SET timestamp=1797914908;
+select 'Ã©Ã©Ã©';
+# Time: 2026-12-22T04:48:28.715554Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000042  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 18446744073709549909 Bytes_sent: 18446744073709549484 Read_first: 18446744073709551615 Read_last: 0 Read_key: 18446744073709551504 Read_next: 18446744073709551340 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 18446744073709551611 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.715512Z End: 2026-12-22T04:48:28.715554Z
+SET timestamp=1797914908;
+# administrator command: Change user;
+# Time: 2026-12-22T04:48:28.716269Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000057  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 55 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.716212Z End: 2026-12-22T04:48:28.716269Z
+SET timestamp=1797914908;
+SET NAMES 'utf8mb4' COLLATE 'utf8mb4_0900_ai_ci';
+# Time: 2026-12-22T04:48:28.716930Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000049  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 0 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 36 Bytes_sent: 11 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.716881Z End: 2026-12-22T04:48:28.716930Z
+SET timestamp=1797914908;
+SET @@session.autocommit = ON;
+# Time: 2026-12-22T04:48:28.717521Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000052  Lock_time: 0.000000 Rows_sent: 1  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 15 Bytes_sent: 56 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.717469Z End: 2026-12-22T04:48:28.717521Z
+SET timestamp=1797914908;
+select 8;
+# Time: 2026-12-22T04:48:28.718219Z
+# User@Host: root[root] @  [172.17.0.1]  Id:    10
+# Query_time: 0.000002  Lock_time: 0.000000 Rows_sent: 0  Rows_examined: 1 Thread_id: 10 Errno: 0 Killed: 0 Bytes_received: 5 Bytes_sent: 0 Read_first: 0 Read_last: 0 Read_key: 0 Read_next: 0 Read_prev: 0 Read_rnd: 0 Read_rnd_next: 0 Sort_merge_passes: 0 Sort_range_count: 0 Sort_rows: 0 Sort_scan_count: 0 Created_tmp_disk_tables: 0 Created_tmp_tables: 0 Start: 2026-12-22T04:48:28.718217Z End: 2026-12-22T04:48:28.718219Z
+SET timestamp=1797914908;
+# administrator command: Quit;

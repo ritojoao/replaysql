@@ -48,6 +48,7 @@ class Capture:
     events: list[Event] = field(default_factory=list)
     servers: set[str] = field(default_factory=set)
     notes: Counter[str] = field(default_factory=Counter)
+    needs_source: bool = False  # the log does not say which server it came from
 
     def identity(self) -> str:
         """Two results can only be compared when they come from the same events."""
@@ -186,9 +187,17 @@ def _lines(paths: Iterable[Path]) -> Iterator[str]:
             yield from (line for line in handle if line.strip())
 
 
-_LEADING_COMMENT = re.compile(r"\s*(?:/\*(?![!+]).*?\*/|--\s[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))", re.S)
+_LEADING_COMMENT = re.compile(
+    r"\s*(?:/\*(?![!+]).*?\*/|--(?=\s|$)[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))", re.S
+)
 _LITERAL = re.compile(
     r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\"|\b0x[0-9a-f]+\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b",
+    re.I | re.S,
+)
+
+
+_TOKEN = re.compile(
+    rf"(?P<comment>/\*(?![!+]).*?\*/|--(?=\s|$)[^\n]*|#[^\n]*)|(?P<name>`[^`]*`)|{_LITERAL.pattern}",
     re.I | re.S,
 )
 
@@ -202,8 +211,10 @@ def strip_comments(sql: str) -> str:
 
 def shape(sql: str) -> str:
     """The statement without its values, safe to print in a report."""
-    text = re.sub(r"\s+", " ", _LITERAL.sub("?", strip_comments(sql)))
+    text = _TOKEN.sub(lambda m: " " if m["comment"] else m["name"] or "?", sql)
+    text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"\((\s*\?\s*,)+\s*\?\s*\)", "(?, ...)", text)
+    text = re.sub(r"(\(\?(?:, \.\.\.)?\))(\s*,\s*\(\?(?:, \.\.\.)?\))+", r"\1, ...", text)
     return text.encode("utf-8", "replace").decode()
 
 
