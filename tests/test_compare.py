@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from mysql_upgrade_replay.cli import main
-from mysql_upgrade_replay.compare import compare, render
-from mysql_upgrade_replay.replay import Target, TargetRefused, fingerprint, refuse_source
+from replaysql.cli import main
+from replaysql.compare import compare, render
+from replaysql.replay import Target, TargetRefused, fingerprint, refuse_source
 
 
 def step(key):

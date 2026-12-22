@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from mysql_upgrade_replay.capture import (
+from replaysql.capture import (
     UnsupportedParameter,
     classify,
     comparable_result,

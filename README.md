@@ -1,6 +1,8 @@
-# mysql-upgrade-replay
+# replaysql
 
 Replay captured MySQL traffic on two servers and see what an upgrade changes: latency, plans, row locks, errors and results.
+
+MySQL only today, captured with ProxySQL.
 
 Status: alpha. It has been tested in Docker with synthetic traffic, not in production.
 
@@ -32,7 +34,7 @@ It needs Python 3.10 or later. It is not on PyPI yet.
 
 ```bash
 uv sync
-uv run mysql-upgrade-replay --version
+uv run replaysql --version
 ```
 
 ## Capture
@@ -54,12 +56,12 @@ Take the backup as close as possible to the start of the capture.
 ## Replay and compare
 
 ```bash
-export MYSQL_REPLAY_PASSWORD=...
-mysql-upgrade-replay inspect events.*
-mysql-upgrade-replay replay events.* --host old-1 --user replay --allow-writes -o old-1.json
-mysql-upgrade-replay replay events.* --host old-2 --user replay --allow-writes -o old-2.json
-mysql-upgrade-replay replay events.* --host new --user replay --allow-writes -o new.json
-mysql-upgrade-replay compare old-1.json new.json --repeat old-2.json > report.md
+export REPLAYSQL_PASSWORD=...
+replaysql inspect events.*
+replaysql replay events.* --host old-1 --user replay --allow-writes -o old-1.json
+replaysql replay events.* --host old-2 --user replay --allow-writes -o old-2.json
+replaysql replay events.* --host new --user replay --allow-writes -o new.json
+replaysql compare old-1.json new.json --repeat old-2.json > report.md
 ```
 
 `--repeat` takes a second replay on a server equal to the base. It is used as the noise level: latency must be worse than both, and a result, row count or error that already differs between those two is not reported. Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it.
@@ -92,6 +94,13 @@ Different results count as a regression only when both replays were read-only. W
 - A deadlock or lock timeout that happens only on the new server is reported as a new error, even if it was chance. Run the replay again to confirm.
 - The client is one Python process. The report warns when the client itself runs late. High traffic has not been measured.
 - Only ProxySQL JSON logs are supported.
+
+## Similar tools
+
+- [sql-replay](https://github.com/Bowen-Tang/sql-replay) replays MySQL and TiDB slow logs and compares response times and errors. Use it when you have a slow log and no ProxySQL. It can also change the replay speed.
+- [sqlreplayer](https://github.com/luijianfie/sqlreplayer) reads the general log, the slow log or CSV and replays the statements on several servers.
+
+replaysql starts from ProxySQL logs, which keep prepared statement parameters. It also compares plans, row lock waits and result rows, and uses a second base server to measure noise. These notes come from the documentation of each project in December 2026, not from a benchmark.
 
 ## Development
 

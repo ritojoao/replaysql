@@ -1,8 +1,8 @@
 from mysql.connector.errors import OperationalError
 
-from mysql_upgrade_replay import replay as module
-from mysql_upgrade_replay.capture import Event
-from mysql_upgrade_replay.replay import Session, Target, _run_all, is_incomplete
+from replaysql import replay as module
+from replaysql.capture import Event
+from replaysql.replay import Session, Target, _run_all, is_incomplete
 
 TARGET = Target("127.0.0.1", 1, "u", "p")
 

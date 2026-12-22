@@ -3,8 +3,8 @@
 set -u
 cd "$(dirname "$0")/.."
 OUT=${OUT:-$(mktemp -d)}; mkdir -p "$OUT"
-export PW MYSQL_REPLAY_PASSWORD
-PW=$(openssl rand -hex 12); MYSQL_REPLAY_PASSWORD=$PW
+export PW REPLAYSQL_PASSWORD
+PW=$(openssl rand -hex 12); REPLAYSQL_PASSWORD=$PW
 SERVERS="src:8.0.41:33100 a1:8.0.41:33101 a2:8.0.41:33102 a3:8.0.41:33105 b:8.4.5:33103 c:8.4.13:33104"
 PROXY=33110
 TMPFS="--tmpfs /var/lib/mysql"; [ "${DISK:-0}" = 1 ] && TMPFS=
@@ -43,7 +43,7 @@ uv run python scripts/workload.py $PROXY || fail workload
 sleep 2; rm -rf "$OUT/log"; mkdir "$OUT/log"; docker cp -q mur-px:/log/. "$OUT/log/"
 rm -f "$OUT/px.cnf"
 
-R="uv run mysql-upgrade-replay"
+R="uv run replaysql"
 $R inspect "$OUT"/log/*
 echo "--- read-only replay must not change data"
 before=$(sql src -e 'checksum table t.a, t.balance, t.x')

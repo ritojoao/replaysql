@@ -15,11 +15,11 @@ from .capture import classify, load
 from .compare import compare, render
 from .replay import FORMAT, Target, TargetRefused, is_incomplete, replay
 
-PASSWORD = "MYSQL_REPLAY_PASSWORD"
+PASSWORD = "REPLAYSQL_PASSWORD"
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="mysql-upgrade-replay")
+    parser = argparse.ArgumentParser(prog="replaysql")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
 
