@@ -189,8 +189,8 @@ def _warnings(
                     f"The replay client used {cpu:.0%} of one CPU core, so it is probably the "
                     "limit and latency is unreliable."
                     if cpu >= 0.8
-                    else f"The replay client used {cpu:.0%} of one CPU core, so the server or "
-                    "the network is the more likely cause."
+                    else f"The replay client used {cpu:.0%} of one CPU core, so look at the "
+                    "server, the network and other load on the client machine."
                 )
             )
         if is_incomplete(side):
