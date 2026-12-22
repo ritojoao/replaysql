@@ -126,3 +126,61 @@ def test_slow_statement_with_few_executions_is_listed():
     assert finding.few and not finding.regression
     text = render(base, new, [finding])
     assert "MAYBE SLOWER" in text and "1 had too few executions" in text
+
+
+def outcomes(*errors, kind="read", captured=0):
+    events = {str(i): [100, e, 0, "", captured] for i, e in enumerate(errors)}
+    result = side(events)
+    result["digests"]["t|d"]["kind"] = kind
+    return result
+
+
+def test_one_error_in_the_repeat_does_not_hide_many():
+    base, new = side(runs(0.1)), outcomes(1213, 1213, 1213, 1213, 1213)
+    few, many = outcomes(1213, 0, 0, 0, 0), outcomes(1213, 1213, 1213, 1213, 0)
+    assert compare(base, new, repeat=few)[0].new_errors == {1213: 5}
+    assert not compare(base, new, repeat=many)[0].new_errors
+
+
+def test_a_failed_repeat_does_not_hide_another_result():
+    failed = side({str(i): [100, 1213, 0, "", 0] for i in range(5)})
+    [finding] = compare(side(FAST), side(runs(0.1, "bb")), repeat=failed)
+    assert finding.result_diff == 5
+
+
+def test_nothing_succeeded_on_base_is_no_verdict(tmp_path, capsys):
+    denied = outcomes(*[1142] * 5)
+    denied["digests"]["t|begin"] = {
+        "sql": "begin", "kind": "session", "events": {"9": [10, 0, 0, "", 0]}, "plans": {}
+    }  # fmt: skip
+    path = tmp_path / "a"
+    path.write_text(json.dumps(denied))
+    assert main(["compare", str(path), str(path)]) == 2
+    out = capsys.readouterr().out
+    assert "NOTHING WAS TESTED" in out and "FAILED ON BOTH SIDES" in out and "1142 (5x)" in out
+
+
+def test_new_failing_everything_is_still_a_regression(tmp_path, capsys):
+    base, new = tmp_path / "a", tmp_path / "b"
+    base.write_text(json.dumps(side(FAST)))
+    new.write_text(json.dumps(outcomes(*[1142] * 5)))
+    assert main(["compare", str(base), str(new)]) == 1
+
+
+def test_an_error_of_the_original_run_is_not_listed():
+    failed = outcomes(*[1054] * 5, captured=1054)
+    assert not compare(failed, failed)[0].both_failed
+
+
+def test_p95_is_not_the_maximum():
+    base = {str(i): [100, 0, 1, "aa", 0] for i in range(20)}
+    outlier = {**base, "19": [90_000, 0, 1, "aa", 0]}
+    assert not compare(side(base), side(outlier))[0].slower
+
+
+def test_behind_the_pace_is_reported():
+    late = {"p95": 0.0, "max": 0.0, "behind_p95": 500.0}
+    client, server = (side(FAST, client_late_ms={**late, "cpu": cpu}) for cpu in (0.95, 0.1))
+    assert "latency is unreliable" in render(client, client, [])
+    assert "behind the captured pace" in render(server, server, [])
+    assert "unreliable" not in render(server, server, [])

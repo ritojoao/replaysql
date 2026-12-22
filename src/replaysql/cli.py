@@ -12,7 +12,7 @@ from mysql.connector.errors import Error
 
 from . import __version__
 from .capture import Capture, classify, load
-from .compare import compare, render
+from .compare import compare, proves_nothing, render
 from .replay import FORMAT, Target, TargetRefused, addresses, is_incomplete, replay
 from .slowlog import is_slow_log, load_slow_log
 
@@ -47,7 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("-o", "--output", type=Path, required=True)
 
     report = commands.add_parser(
-        "compare", help="compare two replays; exit 1 on regression, 2 if incomplete"
+        "compare", help="compare two replays; exit 1 on regression, 2 if there is no verdict"
     )
     report.add_argument("base", type=Path)
     report.add_argument("new", type=Path)
@@ -97,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(f"cannot resolve --source {host}, give its IP address")
             capture.servers.add(args.source)
         target = Target(args.host, args.port, args.user, os.environ[PASSWORD])
+        _check_output(args.output)
         label = args.label or f"{args.host}:{args.port}"
         result = replay(capture, target, allow_writes=args.allow_writes, label=label)
         args.output.write_text(json.dumps(result))
@@ -111,6 +112,15 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, TargetRefused, Error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+
+
+def _check_output(path: Path) -> None:
+    """Fail before the replay, not after hours of it. An existing file keeps its content."""
+    existed = path.exists()
+    with path.open("a"):
+        pass
+    if not existed:
+        path.unlink()
 
 
 def _compare(args: argparse.Namespace) -> int:
@@ -133,5 +143,8 @@ def _compare(args: argparse.Namespace) -> int:
     print(render(base, new, findings, sides[2] if args.repeat else None), end="")
     if any(is_incomplete(side) for side in sides):
         print("error: incomplete replay, see the top of the report", file=sys.stderr)
+        return 2
+    if proves_nothing(base):
+        print("error: every read and write failed on base, nothing was tested", file=sys.stderr)
         return 2
     return 1 if any(finding.regression for finding in findings) else 0

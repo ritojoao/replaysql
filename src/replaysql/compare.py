@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -25,6 +27,7 @@ class Finding:
     result_diff: int = 0
     rows_diff: int = 0
     new_errors: dict[int, int] = field(default_factory=dict)
+    both_failed: dict[int, int] = field(default_factory=dict)  # base errno, not in the capture
     plans: tuple[list[Any], list[Any]] | None = None
 
     @property
@@ -38,7 +41,7 @@ class Finding:
 
 def _at(values: list[int], share: float) -> float:
     ordered = sorted(values)
-    return ordered[min(int(len(ordered) * share), len(ordered) - 1)] / 1e3
+    return ordered[math.ceil(len(ordered) * share) - 1] / 1e3
 
 
 def _access(plan: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
@@ -59,7 +62,7 @@ def compare(
 
     `repeat` is a second replay on a server equal to base. What differs between those two is
     noise, so a statement must be slower than both, its rows must agree between them, and an
-    error seen in the repeat is not new.
+    error seen in the repeat is new only when it is `ratio` times as frequent.
     """
     findings = []
     for key, old in base["digests"].items():
@@ -98,14 +101,18 @@ def compare(
             finding.faster = _worse(finding.new_ms, fast_ms, ratio, min_ms)
         for i in shared:
             a, b, r = old["events"][i], current["events"][i], again.get(i)
+            if r is not None and r[1]:
+                r = None  # a failed execution says nothing about rows
             if a[3] and b[3] and a[3] != b[3] and (r is None or r[3] == a[3]):
                 finding.result_diff += 1
             if not (a[1] or b[1] or a[3]) and a[2] != b[2] and (r is None or r[2] == a[2]):
                 finding.rows_diff += 1
-        known = {outcome[1] for outcome in again.values()}
-        for a, b in pairs:
-            if b[1] and b[1] != a[1] and b[1] not in known:
-                finding.new_errors[b[1]] = finding.new_errors.get(b[1], 0) + 1
+        errors = Counter(b[1] for a, b in pairs if b[1] and b[1] != a[1])
+        noise = Counter(
+            again[i][1] for i in shared if i in again and again[i][1] != old["events"][i][1]
+        )
+        finding.new_errors = {n: c for n, c in errors.items() if c > noise[n] * ratio}
+        finding.both_failed = dict(Counter(a[1] for a, b in pairs if a[1] and b[1] and not a[4]))
         for i, plan in old["plans"].items():
             other = current["plans"].get(i)
             if other is not None and _access(plan) != _access(other):
@@ -114,6 +121,12 @@ def compare(
         findings.append(finding)
     findings.sort(key=lambda f: (not f.regression, f.plans is None, -(f.new_ms - f.base_ms)))
     return findings
+
+
+def proves_nothing(base: dict[str, Any]) -> bool:
+    """Whether base ran reads or writes and not one of them succeeded."""
+    groups = [g for g in base["digests"].values() if g["kind"] != "session" and g["events"]]
+    return bool(groups) and all(e[1] for g in groups for e in g["events"].values())
 
 
 def _worse(before: float, after: float, ratio: float, min_ms: float) -> bool:
@@ -135,7 +148,15 @@ def render(
         f"{sum(f.few for f in findings)} had too few executions for a latency verdict.",
         "",
     ]
-    out += _warnings(base, new, repeat)
+    warnings = _warnings(base, new, repeat)
+    untested = sum(sum(f.both_failed.values()) for f in findings)
+    if untested:
+        warnings = [
+            f"> **{untested} executions failed on both sides** and the capture shows no error for "
+            "them, so they were not tested. They are listed below.",
+            *(warnings or [""]),
+        ]
+    out += warnings
     for finding in findings:
         if _tags(finding):
             out += _section(finding)
@@ -160,12 +181,29 @@ def _warnings(
                 f"> **Latency is unreliable for {side['label']}:** the replay client woke up "
                 f"{side['client_late_ms']['p95']} ms late (p95)."
             )
+        behind, cpu = (side["client_late_ms"].get(name, 0) for name in ("behind_p95", "cpu"))
+        if behind > 20:
+            out.append(
+                f"> **{side['label']} ran {behind} ms behind the captured pace (p95).** "
+                + (
+                    f"The replay client used {cpu:.0%} of one CPU core, so it is probably the "
+                    "limit and latency is unreliable."
+                    if cpu >= 0.8
+                    else f"The replay client used {cpu:.0%} of one CPU core, so the server or "
+                    "the network is the more likely cause."
+                )
+            )
         if is_incomplete(side):
             out.append(
                 f"> **INCOMPLETE, do not trust this report:** {side['label']} ran "
                 f"{side['executed']} of {side['expected']} events and "
                 f"{side['session_failures']} sessions failed."
             )
+    if proves_nothing(base):
+        out.append(
+            f"> **NOTHING WAS TESTED:** every read and write failed on {base['label']}. "
+            "Check the schemas and the grants of the replay user."
+        )
     if base["allow_writes"] != new["allow_writes"]:
         out.append("> **One side replayed writes and the other did not.**")
     return [*out, ""] if out else []
@@ -180,6 +218,7 @@ def _tags(f: Finding) -> list[str]:
             ("FASTER", f.faster),
             ("DIFFERENT RESULT", f.result_diff),
             ("NEW ERROR", f.new_errors),
+            ("FAILED ON BOTH SIDES", f.both_failed),
             ("PLAN CHANGED", f.plans),
             ("DIFFERENT ROW COUNT", f.rows_diff),
         )
@@ -204,6 +243,9 @@ def _section(f: Finding) -> list[str]:
     if f.new_errors:
         errors = ", ".join(f"{number} ({count}x)" for number, count in f.new_errors.items())
         out.append(f"New errors: {errors}.")
+    if f.both_failed:
+        errors = ", ".join(f"{number} ({count}x)" for number, count in f.both_failed.items())
+        out.append(f"Failed on both sides, errors on base: {errors}.")
     if f.plans:
         out += [
             "",
