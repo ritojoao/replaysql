@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -133,11 +134,12 @@ def load(paths: Iterable[Path], username: str | None = None, unsigned: bool = Fa
             if kind != "COM_STMT_PREPARE":
                 capture.notes[f"ignored event {kind}"] += 1
             continue
+        # Before the user filter: a server is a source no matter which user was captured on it.
+        if entry.get("server"):
+            capture.servers.add(entry["server"])
         if username is not None and entry.get("username") != username:
             capture.notes["other user"] += 1
             continue
-        if entry.get("server"):
-            capture.servers.add(entry["server"])
         event = _event(entry, capture.notes, len(capture.events), unsigned)
         if event is not None:
             capture.events.append(event)
@@ -156,13 +158,19 @@ def _event(entry: dict[str, Any], notes: Counter[str], number: int, unsigned: bo
         for item in captured or []:
             try:
                 params.append(decode_param(item["type"], item["value"], unsigned))
-            except (UnsupportedParameter, ValueError):
+            except (ValueError, TypeError, ArithmeticError):
                 notes[f"unsupported parameter {item['type']}"] += 1
                 return None
-            if item["type"] in _INTEGER and item["value"].startswith("-"):
+            if item["type"] in _INTEGER and str(item["value"]).startswith("-"):
                 notes["negative integer, maybe a wrapped unsigned value"] += 1
             if _is_lossy(item["type"], item["value"]):
                 notes["possibly rounded floating point parameter"] += 1
+    texts = [entry["query"]] + [
+        item["value"] or "" for item in (entry.get("parameters") or []) if item["type"] in _TEXT
+    ]
+    if any("\ufffd" in text for text in texts):
+        # ProxySQL writes this character in place of bytes that are not UTF-8.
+        notes["replacement character U+FFFD, original bytes may be lost"] += 1
     start = int(entry["starttime_timestamp_us"])
     end = int(entry.get("endtime_timestamp_us", start))
     return Event(
@@ -187,81 +195,138 @@ def _lines(paths: Iterable[Path]) -> Iterator[str]:
             yield from (line for line in handle if line.strip())
 
 
-_LEADING_COMMENT = re.compile(
-    r"\s*(?:/\*(?![!+]).*?\*/|--(?=\s|$)[^\n]*(?:\n|$)|#[^\n]*(?:\n|$))", re.S
-)
-_LITERAL = re.compile(
-    r"'(?:[^'\\]|\\.|'')*'|\"(?:[^\"\\]|\\.|\"\")*\"|\b0x[0-9a-f]+\b|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b",
-    re.I | re.S,
-)
+@lru_cache(maxsize=8)
+def _tokens(backslash: bool, executable: bool, closing: bool) -> re.Pattern[str]:
+    """One left-to-right scan, so a quote in a comment or a name never opens a string."""
+    inside = r"[^{0}\\]*(?:(?:\\.|{0}{0})[^{0}\\]*)*" if backslash else r"[^{0}]*(?:{0}{0}[^{0}]*)*"
+    single, double = inside.format("'"), inside.format('"')
+    run = r"(?P<run>/\*!\d*)" if executable else r"(?P<run>/\*!.*?\*/)"
+    return re.compile(
+        r"(?P<comment>/\*(?![!+]).*?\*/|--(?=[\x00-\x20\x7f]|\Z)[^\n]*|\#[^\n]*)"
+        r"|(?P<hint>/\*\+.*?\*/)"
+        rf"|{run}" + (r"|(?P<end>\*/)" if closing else "") + r"|(?P<name>`[^`]*(?:``[^`]*)*`)"
+        rf"|(?P<double>\"{double}\")"
+        rf"|(?P<value>'{single}'|\b0x[0-9a-f]+\b|\b0b[01]+\b"
+        r"|\b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b)"
+        r"|(?P<open>/\*(?!!).*|['\"`].*)",
+        re.I | re.S,
+    )
 
 
-_TOKEN = re.compile(
-    rf"(?P<comment>/\*(?![!+]).*?\*/|--(?=\s|$)[^\n]*|#[^\n]*)|(?P<name>`[^`]*`)|{_LITERAL.pattern}",
-    re.I | re.S,
-)
+def _mask(
+    sql: str, keep: tuple[str, ...], *, backslash: bool = True, executable: bool = True
+) -> tuple[str, bool]:
+    """Hide everything that is not code, except the kinds in `keep`.
 
+    The second value is False when a quote or a comment is never closed. The rest of the text is
+    hidden then, because there is no way to tell values from code.
+    """
+    closed = True
 
-def strip_comments(sql: str) -> str:
-    """Drop ordinary comments in front of a statement. Executable comments stay."""
-    while match := _LEADING_COMMENT.match(sql):
-        sql = sql[match.end() :]
-    return sql.strip()
+    def replace(match: re.Match[str]) -> str:
+        nonlocal closed
+        kind = match.lastgroup or ""
+        if kind == "open":
+            closed = False
+            return " ? "
+        if kind in keep:
+            return match[0] if kind != "hint" else f"/*+{_mask(match[0][3:-2], keep)[0]}*/"
+        return "?" if kind in ("name", "double", "value") else " "
+
+    closing = executable and "/*!" in sql
+    text = _tokens(backslash, executable, closing).sub(replace, sql)
+    return re.sub(r"\s+", " ", text).strip(), closed
 
 
 def shape(sql: str) -> str:
     """The statement without its values, safe to print in a report."""
-    text = _TOKEN.sub(lambda m: " " if m["comment"] else m["name"] or "?", sql)
-    text = re.sub(r"\s+", " ", text).strip()
+    keep = ("name", "hint", "run", "end")
+    text, closed = _mask(sql, keep)
+    if not closed and "\\" in sql:  # maybe written under NO_BACKSLASH_ESCAPES
+        other, closed = _mask(sql, keep, backslash=False)
+        text = other if closed else text
     text = re.sub(r"\((\s*\?\s*,)+\s*\?\s*\)", "(?, ...)", text)
     text = re.sub(r"(\(\?(?:, \.\.\.)?\))(\s*,\s*\(\?(?:, \.\.\.)?\))+", r"\1, ...", text)
     return text.encode("utf-8", "replace").decode()
 
 
 _NEVER = re.compile(
-    r"(kill|shutdown|restart|call|load|use|change|reset|purge|clone|install|uninstall|"
-    r"create\s+user|alter\s+user|drop\s+user|rename\s+user|grant|revoke|start\s+replica|"
-    r"stop\s+replica|start\s+slave|stop\s+slave|flush)\b",
+    r"(kill|shutdown|restart|call|load|use|change|reset|purge|clone|install|uninstall|binlog|"
+    r"grant|revoke|flush|rename user|(create|alter|drop) (user|role|server|resource group)|"
+    r"alter instance|(start|stop) (replica|slave|group_replication)|"
+    r"create (aggregate )?function .* soname)\b",
     re.I,
 )
-_SET_SERVER = re.compile(r"\b(global|persist|persist_only|password)\b", re.I)
+_SET_SERVER = re.compile(
+    r"\b(global|persist|persist_only|password)\b|^set (default role|resource group)\b", re.I
+)
 _READ = re.compile(r"\(*\s*(select|show|explain|desc|describe|with|table|values)\b", re.I)
-_SESSION = re.compile(r"(set|begin|start\s+transaction|commit|rollback|savepoint|release)\b", re.I)
-_WRITE_WORD = re.compile(r"\b(insert|update|delete|replace|into\s+(outfile|dumpfile))\b", re.I)
+_SESSION = re.compile(r"(set|begin|start transaction|commit|rollback|savepoint|release)\b", re.I)
+_WRITE_WORD = re.compile(
+    # REPLACE() and INSERT() are also string functions.
+    r"\b(update|delete|(insert|replace)\b(?! ?\()|into (outfile|dumpfile))\b",
+    re.I,
+)
+_PREPARE = re.compile(r"prepare \S+ from ", re.I)
+_RANK = ("read", "session", "write", "never")
 
 
 def classify(sql: str) -> str:
-    """Return read, session, write or never. When in doubt the answer is write."""
-    text = strip_comments(sql)
-    if _NEVER.match(text):
+    """Return read, session, write or never. When in doubt the answer is the stricter one.
+
+    The log does not say if backslash escapes were on, and an executable comment runs only on
+    some versions. Both change where a string ends, so every possible reading is checked.
+    """
+    kinds = []
+    for backslash in (True, False) if "\\" in sql else (True,):
+        for executable in (True, False) if "/*!" in sql else (True,):
+            named, closed = _mask(
+                sql, ("name", "double"), backslash=backslash, executable=executable
+            )
+            if not closed and not backslash:
+                continue
+            bare = _mask(sql, (), backslash=backslash, executable=executable)[0]
+            kinds.append(_classify(named, bare))
+            if not closed or "/*!" in sql:
+                kinds.append("write")
+    return max(kinds, key=_RANK.index)
+
+
+def _classify(named: str, bare: str) -> str:
+    # The text given to PREPARE is hidden here, so it could be any statement.
+    if _NEVER.match(named) or _PREPARE.match(named):
         return "never"
-    bare = _LITERAL.sub("?", text)
-    if re.match(r"set\b", bare, re.I) and _SET_SERVER.search(bare):
+    if re.match(r"set\b", named, re.I) and _SET_SERVER.search(named):
         return "never"
-    if _SESSION.match(text):
+    if _SESSION.match(named):
         # These would undo the read-only session that protects the target.
-        return "write" if re.search(r"read\s+write|read_only", bare, re.I) else "session"
-    if _READ.match(text):
-        locks = re.sub(r"\bfor\s+update\b", "", bare, flags=re.I)
-        return "write" if _WRITE_WORD.search(locks) or "/*!" in bare else "read"
+        return "write" if re.search(r"read write|read_only", named, re.I) else "session"
+    if _READ.match(named):
+        locks = re.sub(r"\bfor update\b", "", bare, flags=re.I)
+        return "write" if _WRITE_WORD.search(locks) else "read"
     return "write"
 
 
 _UNSTABLE = re.compile(
-    r"\b(now|sysdate|curdate|curtime|current_\w+|localtime\w*|utc_\w+|unix_timestamp|rand|uuid\w*|"
-    r"connection_id|last_insert_id|row_count|found_rows|version|sleep|benchmark|"
-    r"information_schema|performance_schema|mysql|sys)\b|@",
+    r"\b(now|sysdate|curdate|curtime|unix_timestamp|rand|random_bytes|uuid|uuid_short|user|"
+    r"session_user|system_user|connection_id|last_insert_id|row_count|found_rows|version|sleep|"
+    r"benchmark|get_lock|is_free_lock|is_used_lock|release_lock|release_all_locks) ?\(|"
+    r"\b(current_(date|time|timestamp|user|role)|localtime|localtimestamp|"
+    r"utc_(date|time|timestamp))\b|@",
     re.I,
 )
+_SYSTEM_SCHEMA = re.compile(r"\b(information_schema|performance_schema|mysql|sys)`? ?\.", re.I)
 
 
 def comparable_result(sql: str) -> bool:
     """Whether two servers holding the same data must return the same rows."""
-    text = _LITERAL.sub("?", strip_comments(sql))
+    text = _mask(sql, ())[0]
     if not re.match(r"\(*\s*(select|with|table|values)\b", text, re.I) or _UNSTABLE.search(text):
         return False
-    return not (re.search(r"\blimit\b", text, re.I) and not is_ordered(text))
+    if _SYSTEM_SCHEMA.search(_mask(sql, ("name",))[0]):
+        return False
+    return not (re.search(r"\blimit\b", text, re.I) and not is_ordered(sql))
 
 
 def is_ordered(sql: str) -> bool:
-    return re.search(r"\border\s+by\b", sql, re.I) is not None
+    return re.search(r"\border by\b", _mask(sql, ())[0], re.I) is not None

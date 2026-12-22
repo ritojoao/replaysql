@@ -42,10 +42,14 @@ class TargetRefused(RuntimeError):
 
 
 def refuse_source(target: Target, servers: set[str]) -> None:
+    if not target.host.strip():
+        raise TargetRefused("the target host is empty")
     ours = addresses(target.host)
     for server in servers:
         host, _, port = server.rpartition(":")
-        if port == str(target.port) and (host == target.host or ours & addresses(host)):
+        if not port.isdigit() or int(port) != target.port:
+            continue
+        if host.lower() == target.host.lower() or ours & addresses(host):
             raise TargetRefused(
                 f"{target.host}:{target.port} is the server this traffic was captured from"
             )
@@ -69,7 +73,8 @@ class Session:
 
     def _connect(self) -> None:
         self._schema = ""
-        self._statements: OrderedDict[str, Any] = OrderedDict()
+        # The server binds a prepared statement to the schema in use when it was prepared.
+        self._statements: OrderedDict[tuple[str, str], Any] = OrderedDict()
         self._conn = MySQLConnection(
             host=self._target.host,
             port=self._target.port,
@@ -103,15 +108,16 @@ class Session:
         return len(rows), rows, [column[0] for column in result["columns"]]
 
     def _execute(self, sql: str, params: tuple[Any, ...]) -> tuple[int, list[Any], list[str]]:
-        statement = self._statements.get(sql)
+        key = (self._schema, sql)
+        statement = self._statements.get(key)
         if statement is None:
             statement = self._conn.cmd_stmt_prepare(sql.encode("utf-8", "surrogateescape"))
-            self._statements[sql] = statement
+            self._statements[key] = statement
             if len(self._statements) > _MAX_STATEMENTS:
                 _, oldest = self._statements.popitem(last=False)
                 self._conn.cmd_stmt_close(oldest["statement_id"])
         else:
-            self._statements.move_to_end(sql)
+            self._statements.move_to_end(key)
         result = self._conn.cmd_stmt_execute(
             statement["statement_id"], params, statement["parameters"]
         )
@@ -119,7 +125,11 @@ class Session:
             return int(result.get("affected_rows", 0)), [], []
         columns = result[1]
         self._conn.unread_result = True
-        rows, _ = self._conn.get_rows(binary=True, columns=columns)
+        # One row at a time: get_rows() misses an error sent after the first row and then waits
+        # forever for the next packet.
+        rows: list[Any] = []
+        while (row := self._conn.get_row(binary=True, columns=columns)[0]) is not None:
+            rows.append(row)
         return len(rows), rows, [column[0] for column in columns]
 
     def attempt(self, event: Event) -> tuple[int, int, list[Any]]:
@@ -165,6 +175,8 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
         raise TargetRefused("this log does not name its server, so give the source as host:port")
     refuse_source(target, capture.servers)
     notes = Counter(capture.notes)
+    if any(not addresses(server.rpartition(":")[0]) for server in capture.servers):
+        notes["source host does not resolve here, only its name was checked"] = 1
     allowed = {"read", "session"} | ({"write"} if allow_writes else set())
     kinds = {event.sql: "" for event in capture.events}
     for sql in kinds:
@@ -183,17 +195,32 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
     try:
         version = control.fetch("SELECT @@version")[0][0]
         before = _status(control)
-        outcomes, late, failures = _run_all(runnable, target, allow_writes)
-        after = _status(control)
     finally:
         control.close()
-    # A read-only session refuses to explain a write, so this one follows allow_writes.
-    explainer = Session(target, allow_writes)
+    outcomes, late, failures = _run_all(runnable, target, allow_writes)
+
+    # From here on a lost connection must not throw away what was measured.
+    status: dict[str, int] = {}
     try:
-        plans, unexplained = _explain_all(explainer, runnable, kinds)
-    finally:
-        explainer.close()
-    notes["EXPLAIN failed"] = unexplained
+        # A new connection, because the server may have closed one that sat idle during the run.
+        control = Session(target, allow_writes=False)
+        try:
+            after = _status(control)
+        finally:
+            control.close()
+        status = {name: after[name] - before[name] for name in before if name in after}
+    except (Error, OSError):
+        notes["server counters not read, connection lost after the replay"] = 1
+    plans: Plans = {}
+    try:
+        # A read-only session refuses to explain a write, so this one follows allow_writes.
+        explainer = Session(target, allow_writes)
+        try:
+            notes["EXPLAIN failed"] = _explain_all(explainer, runnable, kinds, plans)
+        finally:
+            explainer.close()
+    except (Error, OSError):
+        notes["EXPLAIN stopped, connection lost after the replay"] = 1
     notes["read returned another row count than in the capture"] = sum(
         1
         for event in runnable
@@ -224,7 +251,7 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
         "session_failures": failures,
         "expected": len(runnable),
         "executed": len(outcomes),
-        "status": {name: after[name] - before[name] for name in before},
+        "status": status,
         "notes": dict(+notes),
         "digests": digests,
     }
@@ -241,6 +268,7 @@ def is_incomplete(result: dict[str, Any]) -> bool:
 
 
 Outcome = tuple[int, int, int, str]  # latency in microseconds, errno, rows, fingerprint
+Plans = dict[int, list[dict[str, str | None]]]
 
 
 def _run_all(
@@ -251,8 +279,14 @@ def _run_all(
         by_session.setdefault(event.session, []).append(event)
     outcomes: dict[int, Outcome] = {}
     late: list[float] = []
+    behind: list[float] = []
+    # Done before the clock starts, so that it does not compete with the measured statements.
+    checks = {
+        sql: (comparable_result(sql), is_ordered(sql)) for sql in {event.sql for event in events}
+    }
     failures: list[str] = []
     lead = 1.0  # connect this many seconds before the first statement is due
+    begun: list[tuple[float, float]] = []  # clock and CPU time at the first statement
     origin = time.perf_counter() + lead - events[0].start_us / 1e6
 
     def work(own: list[Event]) -> None:
@@ -268,11 +302,14 @@ def _run_all(
                     time.sleep(wait)
                     # Waking up late is the replay client's fault, not the server's.
                     late.append(time.perf_counter() - origin - event.start_us / 1e6)
+                if not begun:
+                    begun.append((time.perf_counter(), time.process_time()))
                 begin = time.perf_counter()
+                behind.append(max(0.0, begin - origin - event.start_us / 1e6))
                 errno, count, rows = session.attempt(event)
                 spent = int((time.perf_counter() - begin) * 1e6)
-                same = not errno and comparable_result(event.sql)
-                digest = fingerprint(rows, is_ordered(event.sql)) if same else ""
+                comparable, ordered = checks[event.sql]
+                digest = fingerprint(rows, ordered) if comparable and not errno else ""
                 outcomes[event.id] = (spent, errno, count, digest)
                 if session.dead:
                     failures.append("could not reconnect")
@@ -292,21 +329,25 @@ def _run_all(
         threads.append(thread)
     for thread in threads:
         thread.join()
+    clock, cpu = begun[0] if begun else (0.0, 0.0)
+    busy = (time.process_time() - cpu) / (time.perf_counter() - clock) if begun else 0.0
     late.sort()
+    behind.sort()
     return (
         outcomes,
         {
             "p95": round(late[int(len(late) * 0.95)] * 1e3, 2) if late else 0.0,
             "max": round(late[-1] * 1e3, 2) if late else 0.0,
+            # Behind the captured pace for any reason, a slow server included.
+            "behind_p95": round(behind[int(len(behind) * 0.95)] * 1e3, 2) if behind else 0.0,
+            "cpu": round(busy, 2),
         },
         len(failures),
     )
 
 
-def _explain_all(
-    session: Session, events: list[Event], kinds: dict[str, str]
-) -> tuple[dict[int, list[dict[str, str | None]]], int]:
-    """Explain up to three executions per statement.
+def _explain_all(session: Session, events: list[Event], kinds: dict[str, str], plans: Plans) -> int:
+    """Explain up to three executions per statement into `plans`, and return the failures.
 
     The choice uses only the capture (fastest, median and slowest), so two servers explain the
     same executions and their plans can be compared one to one.
@@ -315,7 +356,6 @@ def _explain_all(
     for event in events:
         if kinds[event.sql] in ("read", "write") and event.errno == 0:
             groups.setdefault((event.schema, event.digest), []).append(event)
-    plans: dict[int, list[dict[str, str | None]]] = {}
     failed = 0
     for own in groups.values():
         own.sort(key=lambda event: (event.duration_us, event.id))
@@ -325,7 +365,7 @@ def _explain_all(
                 failed += 1
             elif plan:
                 plans[event.id] = plan
-    return plans, failed
+    return failed
 
 
 _EXPLAINABLE = ("select", "with", "update", "delete", "insert", "replace", "(")
