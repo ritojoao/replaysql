@@ -30,11 +30,11 @@ Row lock waits went from 40 to 160. The same traffic on 8.4.13 showed no regress
 
 ## Install
 
-It needs Python 3.10 or later. It is not on PyPI yet.
+It needs Python 3.10 or later.
 
 ```bash
-uv sync
-uv run replaysql --version
+pip install replaysql
+replaysql --version
 ```
 
 ## Capture
@@ -100,7 +100,7 @@ For a slow log, `replay` also needs the address of the server it came from:
 replaysql replay replay.log --source prod-db:3306 --host new --user replay -o new.json
 ```
 
-`--repeat` takes a second replay on a server equal to the base. It is used as the noise level: latency must be worse than both, and a result, row count or error that already differs between those two is not reported. Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it.
+`--repeat` takes a second replay on a server equal to the base. It is used as the noise level: latency must be worse than both, and a result, row count or error that already differs between those two is not reported. Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it. On a busy machine, equal servers can still show a higher p95 on short statements. If only the p95 grew, replay again before you trust it.
 
 Replayed writes change the data. Restore the backup before you replay again on the same server.
 
@@ -145,6 +145,7 @@ replaysql also reads ProxySQL logs, which keep prepared statement parameters. It
 ## Development
 
 ```bash
+uv sync
 uv run ruff check . && uv run mypy && uv run pytest
 bash scripts/test-docker.sh
 bash scripts/test-slowlog.sh

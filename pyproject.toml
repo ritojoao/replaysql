@@ -16,6 +16,11 @@ classifiers = [
 requires-python = ">=3.10"
 dependencies = ["mysql-connector-python>=9.0"]
 
+[project.urls]
+Source = "https://github.com/ritojoao/replaysql"
+Issues = "https://github.com/ritojoao/replaysql/issues"
+Changelog = "https://github.com/ritojoao/replaysql/blob/main/CHANGELOG.md"
+
 [project.scripts]
 replaysql = "replaysql.cli:main"
 
