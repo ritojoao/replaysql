@@ -32,6 +32,8 @@ _CREATES = re.compile(r"create (temporary )?(table|view)\b", re.I)
 _POWERFUL = re.compile(
     r"\b(ALL PRIVILEGES ON \*\.\*|SUPER|SHUTDOWN|SYSTEM_VARIABLES_ADMIN|CONNECTION_ADMIN)"
 )
+# read_only does not stop a user with one of these, super_read_only does.
+_WRITES_ANYWAY = re.compile(r"\b(ALL PRIVILEGES ON \*\.\*|SUPER|CONNECTION_ADMIN)")
 
 
 def check(
@@ -63,12 +65,17 @@ def check(
         refuse_engine(f"{about[0]} {about[1]}")
         out.append((OK, f"connected to {about[0]} ({about[1]})"))
         out.append(_encryption(control, target))
-        grants = _grants(control)
-        # read_only does not stop a user with these privileges, super_read_only does.
-        if allow_writes and (about[5] != "0" or (about[4] != "0" and not grants)):
-            out.append((FAIL, "the target is read-only, writes would fail"))
+        # A hint, not a proof: roles are not expanded.
+        grants = " ".join(str(row[0]) for row in control.fetch("SHOW GRANTS"))
+        if allow_writes and about[4] != "0":
+            if about[5] != "0" or not _WRITES_ANYWAY.search(grants):
+                out.append((FAIL, "the target is read-only, writes would fail"))
+            else:
+                out.append((WARN, "the target is read_only, but this user can write to it"))
         out += _room(control, events, int(about[2]), int(about[3]), statement_timeout)
-        out += grants
+        if found := _POWERFUL.search(grants):
+            text = f"the user has {found[1]}, a replay needs only the grants of the tables"
+            out.append((WARN, text))
     finally:
         control.close()
     return out + _statements(target, allow_writes, capture, events, kinds)
@@ -98,14 +105,6 @@ def _room(
     return out
 
 
-def _grants(control: Session) -> list[Line]:
-    """A hint, not a proof: roles are not expanded."""
-    grants = " ".join(str(row[0]) for row in control.fetch("SHOW GRANTS"))
-    if found := _POWERFUL.search(grants):
-        return [(WARN, f"the user has {found[1]}, a replay needs only the grants of the tables")]
-    return []
-
-
 def _statements(
     target: Target,
     allow_writes: bool,
@@ -123,7 +122,10 @@ def _statements(
     try:
         for event in samples.values():
             try:
+                # EXPLAIN can run a stored function that writes, so undo it.
+                session.send("START TRANSACTION")
                 explain(session, event)
+                session.send("ROLLBACK")
             except (Error, UnicodeError, ValueError) as error:
                 failed.setdefault(getattr(error, "errno", None) or CLIENT_ERROR, []).append(event)
                 session.reconnect()

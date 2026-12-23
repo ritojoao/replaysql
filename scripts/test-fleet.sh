@@ -6,10 +6,13 @@ OUT=${OUT:-$(mktemp -d)}; mkdir -p "$OUT/tls"
 export PW REPLAYSQL_PASSWORD
 PW=$(openssl rand -hex 12); REPLAYSQL_PASSWORD=$PW
 # own: a certificate for 127.0.0.1 from our CA. auto: the one MySQL makes. plain: no TLS.
-SERVERS="own:33130 auto:33131 plain:33132"
-clean() { docker rm -fv muf-own muf-auto muf-plain >/dev/null 2>&1; }
+# Set NAME and PORT to run two copies at the same time.
+NAME=${NAME:-muf}; PORT=${PORT:-33130}
+OWN=$PORT; AUTO=$((PORT + 1)); PLAIN=$((PORT + 2))
+SERVERS="own:$OWN auto:$AUTO plain:$PLAIN"
+clean() { docker rm -fv "$NAME-own" "$NAME-auto" "$NAME-plain" >/dev/null 2>&1; }
 trap clean EXIT; clean
-sql() { docker exec -i "muf-$1" mysql -h127.0.0.1 -uroot -p"$PW" -N "${@:2}" 2>/dev/null; }
+sql() { docker exec -i "$NAME-$1" mysql -h127.0.0.1 -uroot -p"$PW" -N "${@:2}" 2>/dev/null; }
 fail() { echo "FAIL: $*"; FAILED=1; }
 FAILED=0
 
@@ -30,10 +33,10 @@ up() {
   local name=$1 port=$2 version=8.4.13 options=
   [ "$name" = own ] && options="--ssl-ca=/tls/ca.pem --ssl-cert=/tls/server.pem --ssl-key=/tls/server.key"
   [ "$name" = plain ] && version=8.0.41 && options="--tls-version= --default-authentication-plugin=mysql_native_password"
-  docker create --name "muf-$name" --tmpfs /var/lib/mysql -p "127.0.0.1:$port:3306" \
+  docker create --name "$NAME-$name" --tmpfs /var/lib/mysql -p "127.0.0.1:$port:3306" \
     -e MYSQL_ROOT_PASSWORD="$PW" "mysql:$version" --skip-log-bin $options >/dev/null
-  docker cp -q "$OUT/tls" "muf-$name:/tls"
-  docker start "muf-$name" >/dev/null
+  docker cp -q "$OUT/tls" "$NAME-$name:/tls"
+  docker start "$NAME-$name" >/dev/null
   for _ in $(seq 90); do sql "$name" -e 'select 1' >/dev/null && break; sleep 1; done
   sql "$name" <<SQL
 create database t; use t;
@@ -66,6 +69,7 @@ def write(name, lines):
 def add(who):
     return f"insert into seq(who) values ('{who}')"
 write("simple.json", [(0, 1, "select count(*) from big"), (0.1, 1, "select 1 from busy")])
+write("function.json", [(0, 1, "select * from busy where id = (select noted() from busy limit 1)")])
 write("denied.json", [(0, 1, "select count(*) from big"), (0.1, 2, "select 1 from busy"),
                       (0.1, 2, "select 1 from gone")])
 heavy = "select count(*) from big a join big b on a.pad < b.pad join big c on b.pad < c.pad"
@@ -85,7 +89,7 @@ write("window.json", [
     (8, 2, add("late")), (8.1, 2, "commit")])
 PY
 
-R="uv run replaysql"
+R=${REPLAYSQL:-uv run replaysql}  # another Python or driver, as one command
 run() { HOST=127.0.0.1 replay_to "$@"; }
 replay_to() { # name, server port, capture, options
   local name=$1 port=$2 log=$3; shift 3
@@ -93,9 +97,9 @@ replay_to() { # name, server port, capture, options
     >"$OUT/$name.txt" 2>&1
 }
 echo "--- TLS"
-docker cp -q muf-auto:/var/lib/mysql/ca.pem "$OUT/auto-ca.pem" 2>/dev/null ||
-  docker exec muf-auto cat /var/lib/mysql/ca.pem >"$OUT/auto-ca.pem"
-run tls 33130 simple --ssl-ca "$OUT/tls/ca.pem" || { fail "valid certificate"; cat "$OUT/tls.txt"; }
+docker cp -q "$NAME-auto:/var/lib/mysql/ca.pem" "$OUT/auto-ca.pem" 2>/dev/null ||
+  docker exec "$NAME-auto" cat /var/lib/mysql/ca.pem >"$OUT/auto-ca.pem"
+run tls $OWN simple --ssl-ca "$OUT/tls/ca.pem" || { fail "valid certificate"; cat "$OUT/tls.txt"; }
 refused() { # name, reason, then as in run
   local name=$1 why=$2; shift 2
   replay_to "$name" "$@"; [ $? = 2 ] || fail "$name was accepted"
@@ -103,10 +107,10 @@ refused() { # name, reason, then as in run
   sed "s/^/  $name: /" "$OUT/$name.txt"
 }
 HOST=127.0.0.1
-refused wrong-ca "certificate verify failed" 33130 simple --ssl-ca "$OUT/tls/other.pem"
-refused made-by-mysql "certificate verify failed" 33131 simple --ssl-ca "$OUT/auto-ca.pem"
-HOST=localhost refused wrong-name "hostname mismatch" 33130 simple --ssl-ca "$OUT/tls/ca.pem"
-refused no-tls "ssl" 33132 simple --ssl-ca "$OUT/tls/ca.pem"
+refused wrong-ca "certificate verify failed" $OWN simple --ssl-ca "$OUT/tls/other.pem"
+refused made-by-mysql "certificate verify failed" $AUTO simple --ssl-ca "$OUT/auto-ca.pem"
+HOST=localhost refused wrong-name "hostname mismatch" $OWN simple --ssl-ca "$OUT/tls/ca.pem"
+refused no-tls "ssl" $PLAIN simple --ssl-ca "$OUT/tls/ca.pem"
 
 echo "--- check"
 checked() { # wanted exit, text, options
@@ -116,20 +120,31 @@ checked() { # wanted exit, text, options
   [ $got = "$want" ] || fail "check gave $got, not $want"
   grep -q -- "$text" "$OUT/check.txt" || fail "check did not say: $text"
 }
-A="--host 127.0.0.1 --port 33130"
+A="--host 127.0.0.1 --port $OWN"
 checked 0 "certificate is valid" "$OUT/simple.json" $A --user app --ssl-ca "$OUT/tls/ca.pem"
-checked 0 "not encrypted" "$OUT/simple.json" --host 127.0.0.1 --port 33132 --user app
+checked 0 "not encrypted" "$OUT/simple.json" --host 127.0.0.1 --port $PLAIN --user app
 checked 2 "error 1146" "$OUT/denied.json" $A --user app
 checked 2 "error 1142" "$OUT/denied.json" $A --user few
 checked 2 "limited to 1 connections" "$OUT/denied.json" $A --user few
-checked 2 "same server as\|refus\|captured" "$OUT/simple.json" $A --user app --source 127.0.0.1:33130
+checked 2 "same server as\|refus\|captured" "$OUT/simple.json" $A --user app --source 127.0.0.1:$OWN
+# EXPLAIN runs the function in this subquery. The check must leave no row behind.
+sql own t <<'SQL'
+create table log(i int);
+delimiter //
+create function noted() returns int modifies sql data
+begin insert into log values (1); return 1; end//
+SQL
+checked 0 "1 of 1 statements" "$OUT/function.json" $A --user app --allow-writes
+[ "$(sql own -e 'select count(*) from t.log')" = 0 ] || fail "check changed data"
+sql own t -e "explain select * from busy where id = (select noted() from busy limit 1)" >/dev/null
+[ "$(sql own -e 'select count(*) from t.log')" = 1 ] || fail "a plain EXPLAIN no longer writes"
 sql own -e "set global super_read_only=on"
 checked 2 "read-only, writes would fail" "$OUT/simple.json" $A --user app --allow-writes
 sql own -e "set global super_read_only=off; set global read_only=off"
 
 echo "--- --statement-timeout"
 SECONDS=0
-run timeout 33130 timeout --allow-writes --statement-timeout 1 || { fail "timeout replay"; cat "$OUT/timeout.txt"; }
+run timeout $OWN timeout --allow-writes --statement-timeout 1 || { fail "timeout replay"; cat "$OUT/timeout.txt"; }
 echo "  took $SECONDS s"; [ $SECONDS -lt 20 ] || fail "statements were not stopped"
 uv run python - "$OUT/timeout.json" <<'PY' || fail "other statements were stopped"
 import json, sys
@@ -148,14 +163,14 @@ PY
 [ "$(sql own -e "select count(*) from information_schema.processlist where user='app'")" = 0 ] || fail "a connection was left open"
 
 echo "--- --from and --to"
-run window 33130 window --allow-writes --from 2026-09-21T14:13:22Z --to 2026-09-21T14:13:25+00:00 ||
+run window $OWN window --allow-writes --from 2026-09-21T14:13:22Z --to 2026-09-21T14:13:25+00:00 ||
   { fail "window replay"; }
 sed 's/^/  /' "$OUT/window.txt"
 rows=$(sql own -e 'select group_concat(who order by who) from t.seq')
 [ "$rows" = implicit,kept,whole,whole ] || fail "wrong rows in the window: $rows"
 
 echo "--- compare --json"
-run again 33130 simple; run other 33131 simple
+run again $OWN simple; run other $AUTO simple
 $R compare "$OUT/again.json" "$OUT/other.json" --json >"$OUT/report.json"; got=$?
 uv run python - "$OUT/report.json" $got <<'PY' || fail "JSON report"
 import json, sys

@@ -213,6 +213,9 @@ def target(monkeypatch):
 
             reconnect = close
 
+            def send(self, sql):
+                pass
+
         def explain(session, event):
             if number := (broken or {}).get(event.sql):
                 raise ProgrammingError(errno=number)
@@ -266,6 +269,7 @@ def test_no_access_always_fails(target):
         ("0", "0", "SELECT", 0),
         ("1", "0", "SELECT", 1),
         ("1", "0", "SUPER", 0),
+        ("1", "0", "SYSTEM_VARIABLES_ADMIN", 1),
         ("1", "1", "SUPER", 1),
     ],
 )

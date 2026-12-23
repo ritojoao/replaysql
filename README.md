@@ -149,7 +149,7 @@ The certificates that MySQL makes by itself do not pass this check.
 
 ### Use in CI
 
-`compare --json` prints the report as JSON, with the same exit code: 0 for no regression, 1 for a regression and 2 for an incomplete replay. Each finding has an `id` that stays the same between runs. `schema_version` changes when a field is removed or changes its meaning. The JSON holds table and column names, but not literal values.
+`compare --json` prints the report as JSON, with the same exit code: 0 for no regression, 1 for a regression and 2 for an incomplete replay. `findings` holds everything in the report, so use the exit code or `verdict`, and filter on `regression`. Each finding has an `id` that stays the same between runs. `schema_version` changes when a field is removed or changes its meaning. The JSON holds table and column names, but not literal values.
 
 ## Safety
 
@@ -174,7 +174,7 @@ The certificates that MySQL makes by itself do not pass this check.
 - A view, trigger or stored function can use `NOW()` without showing it in the statement. A read of this kind gets the last time set in its session, or the clock of the server.
 - Each captured client session opens one connection. ProxySQL may have used fewer, so raise `max_connections` on the target if needed.
 - A deadlock or lock timeout that happens only on the new server is reported as a new error, even if it was chance. Run the replay again to confirm.
-- The client is one Python process. The report warns when the replay runs behind the captured pace and shows how much CPU the client used. High traffic has not been measured.
+- The client is one Python process. The report warns when the replay runs behind the captured pace and shows how much CPU the client used. In one run with 50 sessions of short reads, on a busy laptop with MySQL in Docker, it kept the pace at 500 statements per second and fell behind at 1,000 and above. Measure yours with a short window first.
 - Slow query log: `PREPARE ... FROM` is skipped because the log drops its text. The statement run by `EXECUTE` is logged in full and is replayed.
 - Slow query log: the format has no mark for the end of a statement, so a value can hold text that looks like another entry. When the end is not certain, the entries are skipped and counted. A statement with an open quote can take the entries after it with it.
 - Slow query log: with `NO_BACKSLASH_ESCAPES`, a capture is read safely only when it shows a sign of that mode: its name, or a value that ends in a backslash. Without a sign, a crafted value that holds a slow log entry could still be replayed. Do not replay such a capture with `--allow-writes`. With a sign, many entries can be skipped.
