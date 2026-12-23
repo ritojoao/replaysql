@@ -1,3 +1,3 @@
 """Replay captured MySQL traffic and compare two servers."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
