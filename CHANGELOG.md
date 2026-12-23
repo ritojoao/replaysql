@@ -24,6 +24,9 @@ Fixed:
 Added:
 
 - Read any gzip file, whatever its name.
+- `NOW()` and column defaults such as `CURRENT_TIMESTAMP` get the captured time in every replay, so these results can be compared. `--server-clock` turns this off.
+- The report orders statements by the total time they added and shows the total on both sides.
+- The report lists server settings that differ.
 
 ## 0.1.1 (2026-12-22)
 

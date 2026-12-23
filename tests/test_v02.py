@@ -307,6 +307,9 @@ def test_ctrl_c_keeps_what_was_measured(monkeypatch):
         def fetch(self, sql):
             return [["8.4", "x"]] if "version" in sql else [["Innodb_rows_read", "1"]]
 
+        def set_clock(self, start_us):
+            return True
+
         def attempt(self, event):
             if event.id == 2:
                 os.kill(os.getpid(), signal.SIGINT)

@@ -14,7 +14,8 @@ def step(key):
 def side(events, key="k", **extra):
     group = {"sql": "select ?", "kind": "read", "events": events, "plans": {"0": step(key)}}
     return {
-        "format": 2, "capture": "c", "label": "x", "version": "8", "allow_writes": False,
+        "format": 3, "clock": "captured", "settings": {},
+        "capture": "c", "label": "x", "version": "8", "allow_writes": False,
         "session_failures": 0, "expected": 1, "executed": 1,
         "client_late_ms": {"p95": 0.0, "max": 0.0}, "status": {},
         "notes": {}, "digests": {"t|d": group},

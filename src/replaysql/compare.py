@@ -20,6 +20,8 @@ class Finding:
     new_ms: float
     base_p95: float
     new_p95: float
+    base_total: float = 0  # ms, over the executions that worked on both sides
+    new_total: float = 0
     slower: bool = False
     faster: bool = False
     few: bool = False  # too few executions for a latency verdict
@@ -35,6 +37,10 @@ class Finding:
     @property
     def regression(self) -> bool:
         return self.slower or bool(self.new_errors or (self.static and self.result_diff))
+
+    @property
+    def added_ms(self) -> float:
+        return self.new_total - self.base_total
 
     @property
     def ratio(self) -> float:
@@ -86,6 +92,8 @@ def compare(
             new_ms=_at(times_b, 0.5),
             base_p95=_at(times_a, 0.95),
             new_p95=_at(times_b, 0.95),
+            base_total=sum(times_a) / 1e3,
+            new_total=sum(times_b) / 1e3,
             few=len(ok) < min_count,
             static=not (base["allow_writes"] or new["allow_writes"]),
         )
@@ -126,7 +134,7 @@ def compare(
                 finding.plans = (plan, other)
                 break
         findings.append(finding)
-    findings.sort(key=lambda f: (not f.regression, f.plans is None, -(f.new_ms - f.base_ms)))
+    findings.sort(key=lambda f: (not f.regression, f.plans is None, -f.added_ms))
     return findings
 
 
@@ -154,6 +162,11 @@ def render(
         f"{sum(f.plans is not None for f in findings)} with a different plan. "
         f"{sum(f.few for f in findings)} had too few executions for a latency verdict.",
         "",
+        f"Time in statements that worked on both sides: "
+        f"{_total(sum(f.base_total for f in findings))} to "
+        f"{_total(sum(f.new_total for f in findings))}. "
+        "In each group below, the statement that added the most time comes first.",
+        "",
     ]
     warnings = _warnings(base, new, repeat)
     untested = sum(sum(f.both_failed.values()) for f in findings)
@@ -173,6 +186,7 @@ def render(
     for finding in findings:
         if _tags(finding):
             out += _section(finding)
+    out += _settings(base, new, repeat)
     out += ["## Server counters during the replay", "", "| Counter | Base | New |", "|---|---|---|"]
     out += [f"| {n} | {v} | {new['status'].get(n, '')} |" for n, v in base["status"].items()]
     notes = sorted(set(base["notes"]) | set(new["notes"]))
@@ -180,6 +194,42 @@ def render(
         out += ["", "## Notes", "", "| Reason | Base | New |", "|---|---|---|"]
         out += [f"| {n} | {base['notes'].get(n, 0)} | {new['notes'].get(n, 0)} |" for n in notes]
     return "\n".join(out) + "\n"
+
+
+def _total(ms: float) -> str:
+    return f"{ms / 1e3:.2f} s" if abs(ms) >= 1000 else f"{ms:.2f} ms"
+
+
+def _flat(settings: dict[str, str]) -> dict[str, str]:
+    """Settings by name, with one line for each optimizer switch."""
+    flat = {name: value for name, value in settings.items() if name != "optimizer_switch"}
+    for switch in settings.get("optimizer_switch", "").split(","):
+        name, _, value = switch.partition("=")
+        if name:
+            flat[f"optimizer_switch: {name}"] = value
+    return flat
+
+
+def _different(one: dict[str, Any], other: dict[str, Any]) -> list[tuple[str, str, str]]:
+    a, b = _flat(one["settings"]), _flat(other["settings"])
+    return [
+        (name, a.get(name, "(none)"), b.get(name, "(none)"))
+        for name in sorted(set(a) | set(b))
+        if a.get(name) != b.get(name)
+    ]
+
+
+def _settings(
+    base: dict[str, Any], new: dict[str, Any], repeat: dict[str, Any] | None
+) -> list[str]:
+    out = []
+    for other, title in ((new, "Server settings that differ"), (repeat, "Repeat is not like base")):
+        if other is not None and (rows := _different(base, other)):
+            out += [f"## {title}", "", f"| Setting | {base['label']} | {other['label']} |"]
+            out += ["|---|---|---|"]
+            out += [f"| {name} | {a or '(empty)'} | {b or '(empty)'} |" for name, a, b in rows]
+            out.append("")
+    return out
 
 
 def _warnings(
@@ -244,7 +294,8 @@ def _section(f: Finding) -> list[str]:
     out = [f"## {', '.join(_tags(f))}", "", "```sql", sql, "```", ""]
     out.append(
         f"{f.count} executions. Median {f.base_ms:.2f} ms to {f.new_ms:.2f} ms ({f.ratio:.1f}x). "
-        f"p95 {f.base_p95:.2f} ms to {f.new_p95:.2f} ms."
+        f"p95 {f.base_p95:.2f} ms to {f.new_p95:.2f} ms. "
+        f"Total {_total(f.base_total)} to {_total(f.new_total)}."
     )
     if f.result_diff:
         out.append(

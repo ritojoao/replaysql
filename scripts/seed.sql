@@ -9,4 +9,5 @@ create table balance(id int primary key, v int not null);
 insert into balance select id,1000 from a where id<=10;
 create table x(id int primary key auto_increment, i bigint unsigned, n bigint, f double,
   s varchar(50), b blob, dt datetime(6), da date, ti time(6), de decimal(20,5)) charset utf8mb4;
+create table stamp(id int primary key auto_increment, at datetime(6) default current_timestamp(6));
 analyze table a;

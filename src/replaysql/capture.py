@@ -331,18 +331,44 @@ def _classify(named: str, bare: str) -> str:
 
 
 _UNSTABLE = re.compile(
-    r"\b(now|sysdate|curdate|curtime|unix_timestamp|rand|random_bytes|uuid|uuid_short|user|"
+    r"\b(sysdate|rand|random_bytes|uuid|uuid_short|user|"
     r"session_user|system_user|connection_id|last_insert_id|row_count|found_rows|version|sleep|"
     r"benchmark|get_lock|is_free_lock|is_used_lock|release_lock|release_all_locks) ?\(|"
-    r"\b(current_(date|time|timestamp|user|role)|localtime|localtimestamp|"
-    r"utc_(date|time|timestamp))\b|@",
+    r"\bcurrent_(user|role)\b|@",
     re.I,
 )
+# These follow SET TIMESTAMP. SYSDATE() does not.
+_CLOCK = re.compile(
+    r"\b(now|curdate|curtime|unix_timestamp) ?\(|"
+    r"\b(current_(date|time|timestamp)|localtime|localtimestamp|utc_(date|time|timestamp))\b",
+    re.I,
+)
+# What the statement before left behind, and a SET in between would clear.
+_LEFTOVER = re.compile(r"\brow_count ?\(|\b(warning|error)_count\b", re.I)
+_OWN_CLOCK = re.compile(r"(?:(?<![\w@])|@@)timestamp ?:?= ?(default\b)?", re.I)
 _SYSTEM_SCHEMA = re.compile(r"\b(information_schema|performance_schema|mysql|sys)`? ?\.", re.I)
 
 
+def uses_clock(sql: str) -> bool:
+    """Whether the text asks for the time of the statement."""
+    return _CLOCK.search(_mask(sql, ())[0]) is not None
+
+
+def needs_previous(sql: str) -> bool:
+    """Whether the text reads a state that any statement sent before it would clear."""
+    return _LEFTOVER.search(_mask(sql, ())[0]) is not None
+
+
+def sets_clock(sql: str) -> bool | None:
+    """True when the client sets its own time, False when it goes back to the real one."""
+    text = _mask(sql, ())[0]
+    if not re.match(r"set\b", text, re.I) or not (found := _OWN_CLOCK.findall(text)):
+        return None
+    return not found[-1]
+
+
 def comparable_result(sql: str) -> bool:
-    """Whether two servers holding the same data must return the same rows."""
+    """Whether two servers holding the same data must return the same rows at the same time."""
     text = _mask(sql, ())[0]
     if not re.match(r"\(*\s*(select|with|table|values)\b", text, re.I) or _UNSTABLE.search(text):
         return False
