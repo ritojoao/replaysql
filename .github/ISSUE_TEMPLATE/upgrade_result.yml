@@ -1,0 +1,21 @@
+name: Upgrade result
+description: You replayed your own traffic. Tell us what it found or missed.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach a real capture or a result file. Rename private tables and columns.
+  - type: input
+    id: servers
+    attributes:
+      label: From and to version
+      placeholder: 8.0.41 to 8.4.13
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did the report show?
+      description: Real regressions, false alarms, and anything it missed.
+    validations:
+      required: true

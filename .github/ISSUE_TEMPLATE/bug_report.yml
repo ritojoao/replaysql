@@ -1,0 +1,45 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach a real capture: it holds values from your database. Use made-up values.
+        Do not report security problems here. Follow SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: replaysql version
+      description: Output of `replaysql --version`.
+    validations:
+      required: true
+  - type: input
+    id: servers
+    attributes:
+      label: Servers
+      description: Version of the captured server and of each replay target.
+      placeholder: captured 8.0.41, targets 8.0.41 and 8.4.5
+    validations:
+      required: true
+  - type: dropdown
+    id: capture
+    attributes:
+      label: Capture format
+      options: [ProxySQL JSON log, MySQL slow query log]
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: The command and its output
+      description: Remove host names and values that are private.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
