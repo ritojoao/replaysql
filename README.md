@@ -8,18 +8,18 @@ Status: alpha. It has been tested in Docker with synthetic traffic, not in produ
 
 ## What it finds
 
-This is part of a real report from `scripts/test-docker.sh`. The same 2,745 captured events ran on MySQL 8.0.41 and on 8.4.5, with a table of 100,000 rows and an index on `code(10)`:
+This is part of a real report from `scripts/test-docker.sh`. The same 2,749 captured events ran on MySQL 8.0.41 and on 8.4.5, with a table of 100,000 rows and an index on `code(10)`:
 
 > **SLOWER, PLAN CHANGED**: `update a set pad=? where code in (?, ...)`
 >
-> 160 executions. Median 0.36 ms to 115.12 ms (316.3x).
+> 160 executions. Median 0.71 ms to 206.15 ms (289.1x). p95 1.73 ms to 231.52 ms. Total 137.82 ms to 32.61 s.
 >
 > | Side | Table | Type | Key | Key length | Rows |
 > |---|---|---|---|---|---|
 > | base | a | range | k_code | 43 | 2 |
 > | new | a | index | PRIMARY | 4 | 98940 |
 
-Row lock waits went from 40 to 160. The same traffic on 8.4.13 showed no regression.
+Row lock waits went from 13 to 159. The same traffic on 8.4.13 showed no regression. Both ran on a busy laptop, so read the plan and the size of the change, not the exact times.
 
 ## How it works
 
