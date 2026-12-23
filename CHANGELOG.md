@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-22)
 
 Result files have a new format. Files written by 0.1 are refused, so run `replay` again on both servers.
 
