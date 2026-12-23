@@ -30,7 +30,7 @@ jobs:
     needs: unit
     strategy:
       matrix:
-        script: [test-docker, test-slowlog]
+        script: [test-docker, test-slowlog, test-fleet]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7

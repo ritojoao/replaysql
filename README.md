@@ -114,6 +114,43 @@ In each group of the report, the statement that added the most total time comes 
 
 Different results count as a regression only when both replays were read-only. When writes are replayed, a read can run just before or just after a write of another session, so the difference is reported but does not change the exit code.
 
+### Check a target first
+
+`check` takes the same options as `replay` and does not run the capture. It exits with 2 when the target is not ready.
+
+```bash
+replaysql check events.* --host new --user replay --allow-writes
+```
+
+It reports the server version, TLS, a read-only server, the connections that the capture needs against those that are free, and privileges that the replay user should not have. It also runs `EXPLAIN` on one sample of each statement, so a missing table or grant appears before the replay. A statement that passes here can still fail in the replay.
+
+### Replay a part of the capture
+
+`inspect` shows the first and the last statement and the most sessions open at once. Use `--from` and `--to` to cut a window. `--to` is not included. A time without an offset is UTC.
+
+```bash
+replaysql replay events.* --from 2026-09-21T14:00:00Z --to 2026-09-21T14:10:00Z --host new --user replay -o new.json
+```
+
+- A transaction is kept or dropped whole, by the time of its first statement. A kept transaction can end after `--to`.
+- The `SET` statements that a session ran before the window are sent when that session starts. Temporary tables and statements prepared with SQL before the window are not recreated.
+- Take the backup as close as possible to `--from`. The writes before it are not replayed.
+- `compare` refuses results from different windows.
+
+### Stop slow statements
+
+`--statement-timeout 30` stops each statement that runs for more than 30 seconds, reads and writes, and counts it as the error `timeout`. Without it, one bad plan can hold a session for hours. It uses one more connection, which sends `KILL QUERY`. `compare` refuses results with different limits.
+
+### Verified TLS
+
+Without `--ssl-ca`, the connection uses TLS when the server offers it, but the server is not verified. `--ssl-ca ca.pem` requires TLS and a valid certificate for the name in `--host`. The certificate authorities of the system are trusted too.
+
+The certificates that MySQL makes by itself do not pass this check.
+
+### Use in CI
+
+`compare --json` prints the report as JSON, with the same exit code: 0 for no regression, 1 for a regression and 2 for an incomplete replay. Each finding has an `id` that stays the same between runs. `schema_version` changes when a field is removed or changes its meaning. The JSON holds table and column names, but not literal values.
+
 ## Safety
 
 - Replay is read-only by default: writes are skipped and sessions are set to read only. `--allow-writes` turns this off.
@@ -146,6 +183,18 @@ Different results count as a regression only when both replays were read-only. W
 - Slow query log: the time of each statement is the logged end minus its duration.
 - Slow query log: MySQL 5.7, MariaDB, Percona Server and managed services such as RDS have not been tested. Entries in another format are skipped and counted.
 
+## Tested versions
+
+| Component | Versions |
+|---|---|
+| Target server | MySQL 8.0.41, 8.4.5 and 8.4.13 |
+| ProxySQL log | ProxySQL 3.0.14 |
+| Slow query log | MySQL 8.0.41 and 8.4.13 |
+| Python | 3.10, 3.13 and 3.14 |
+| MySQL Connector/Python | 9.0.0 and 26.10.0 |
+
+All in Docker or on a laptop, with synthetic traffic.
+
 ## Similar tools
 
 - [sql-replay](https://github.com/Bowen-Tang/sql-replay) replays MySQL and TiDB slow logs and compares response times and errors. It can also change the replay speed, which replaysql cannot.
@@ -160,9 +209,10 @@ uv sync
 uv run ruff check . && uv run mypy && uv run pytest
 bash scripts/test-docker.sh
 bash scripts/test-slowlog.sh
+bash scripts/test-fleet.sh
 ```
 
-The first Docker test starts six MySQL servers and one ProxySQL. The second captures with the slow log and starts five MySQL servers. Both remove them at the end. In the first, set `DISK=1` to keep the data on disk instead of in memory.
+The first Docker test starts six MySQL servers and one ProxySQL. The second captures with the slow log and starts five MySQL servers. The third tests TLS, `check`, `--statement-timeout` and the time window on three MySQL servers. All remove them at the end. In the first, set `DISK=1` to keep the data on disk instead of in memory.
 
 ## License
 
