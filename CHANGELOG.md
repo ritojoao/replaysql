@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+Result files have a new format. Files written by 0.1 are refused, so run `replay` again on both servers.
+
+Security:
+
+- A statement text that holds a copy of a slow log entry could be read as a separate statement and replayed. An entry is now skipped and counted when its end is not certain.
+- A session that lost its connection continued on a new one, so the rest of a transaction ran in autocommit. The session now stops and the replay is incomplete.
+- Refuse TiDB and Vitess as the target.
+- The result file is readable only by its owner.
+
+Fixed:
+
+- Prepared statements that returned a negative `TIME` or a zero date could look equal when they were not.
+- `ORDER BY` inside parentheses no longer counts as the order of the whole result, and a `LIMIT` needs an `ORDER BY` at its own level to be compared.
+- ProxySQL events with a digest of only zeros were put in one group.
+- Ctrl-C keeps what was measured, and the replay is incomplete.
+- `compare` exits with 2 when a statement never worked on either side. It exited with 0.
+- `compare` refuses a `--repeat` that is a copy of another result, or that differs from the base in version or in `--allow-writes`.
+- An empty capture, a pipe, a damaged gzip file and an unknown format are errors with a clear message.
+
+Added:
+
+- Read any gzip file, whatever its name.
+
 ## 0.1.1 (2026-12-22)
 
 Security:

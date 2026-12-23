@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .replay import is_incomplete
+from .slowlog import UNKNOWN_ERRORS
 
 
 @dataclass
@@ -28,6 +29,7 @@ class Finding:
     rows_diff: int = 0
     new_errors: dict[int, int] = field(default_factory=dict)
     both_failed: dict[int, int] = field(default_factory=dict)  # base errno, not in the capture
+    never_ran: bool = False  # no execution worked on either side, and the capture shows no reason
     plans: tuple[list[Any], list[Any]] | None = None
 
     @property
@@ -113,6 +115,11 @@ def compare(
         )
         finding.new_errors = {n: c for n, c in errors.items() if c > noise[n] * ratio}
         finding.both_failed = dict(Counter(a[1] for a, b in pairs if a[1] and b[1] and not a[4]))
+        finding.never_ran = (
+            old["kind"] != "session"
+            and bool(finding.both_failed)
+            and all(a[1] and b[1] for a, b in pairs)
+        )
         for i, plan in old["plans"].items():
             other = current["plans"].get(i)
             if other is not None and _access(plan) != _access(other):
@@ -153,7 +160,13 @@ def render(
     if untested:
         warnings = [
             f"> **{untested} executions failed on both sides** and the capture shows no error for "
-            "them, so they were not tested. They are listed below.",
+            "them, so they were not tested. They are listed below."
+            + (
+                " This slow log was written with log_slow_extra off, so it does not say whether "
+                "they also failed on the source."
+                if base["notes"].get(UNKNOWN_ERRORS)
+                else ""
+            ),
             *(warnings or [""]),
         ]
     out += warnings

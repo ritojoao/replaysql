@@ -38,7 +38,11 @@ up() {
 for s in $SERVERS; do IFS=: read -r n v p <<<"$s"; up "$n" "$v" "$p" & done; wait
 docker create --name mur-px --network mur-net -p "127.0.0.1:$PROXY:6033" --entrypoint sh \
   proxysql/proxysql:3.0.14 -c 'mkdir -p /log && exec proxysql -f -D /var/lib/proxysql' >/dev/null
-docker cp -q "$OUT/px.cnf" mur-px:/etc/proxysql.cnf; docker start mur-px >/dev/null; sleep 4
+docker cp -q "$OUT/px.cnf" mur-px:/etc/proxysql.cnf; docker start mur-px >/dev/null
+for _ in $(seq 60); do
+  docker exec -e MYSQL_PWD="$PW" mur-src mysql -uapp -hmur-px -P6033 -e 'select 1' >/dev/null 2>&1 && break
+  sleep 1
+done
 uv run python scripts/workload.py $PROXY || fail workload
 sleep 2; rm -rf "$OUT/log"; mkdir "$OUT/log"; docker cp -q mur-px:/log/. "$OUT/log/"
 rm -f "$OUT/px.cnf"

@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import gzip
 import hashlib
 import json
 import re
+import stat
 import struct
+import zlib
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 Param = int | float | str | bytes | Decimal | dt.date | None
 
@@ -172,6 +176,9 @@ def _event(entry: dict[str, Any], notes: Counter[str], number: int, unsigned: bo
         # ProxySQL writes this character in place of bytes that are not UTF-8.
         notes["replacement character U+FFFD, original bytes may be lost"] += 1
     start = int(entry["starttime_timestamp_us"])
+    digest = entry.get("digest") or ""
+    if not digest.strip("0x"):  # ProxySQL logs zero when it computed no digest
+        digest = shape(entry["query"])
     end = int(entry.get("endtime_timestamp_us", start))
     return Event(
         id=number,
@@ -179,7 +186,7 @@ def _event(entry: dict[str, Any], notes: Counter[str], number: int, unsigned: bo
         start_us=start,
         duration_us=int(entry.get("duration_us", end - start)),
         schema=entry.get("schemaname") or "",
-        digest=entry.get("digest") or shape(entry["query"]),
+        digest=digest,
         sql=entry["query"],
         prepared=prepared,
         params=tuple(params),
@@ -188,10 +195,26 @@ def _event(entry: dict[str, Any], notes: Counter[str], number: int, unsigned: bo
     )
 
 
+@contextlib.contextmanager
+def open_log(path: Path) -> Iterator[IO[str]]:
+    """Open a log as text, plain or gzip."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        # The format is detected first, and a pipe cannot be read twice.
+        raise ValueError(f"{path} is not a regular file")
+    with path.open("rb") as raw:
+        packed = raw.read(2) == b"\x1f\x8b"
+    opener: Any = gzip.open if packed else open
+    # surrogateescape keeps bytes that are not UTF-8, so they can be sent back unchanged.
+    with opener(path, "rt", encoding="utf-8", errors="surrogateescape", newline="\n") as handle:
+        try:
+            yield handle
+        except (EOFError, zlib.error, gzip.BadGzipFile) as error:
+            raise ValueError(f"{path} is a damaged gzip file: {error}") from error
+
+
 def _lines(paths: Iterable[Path]) -> Iterator[str]:
     for path in paths:
-        # surrogateescape keeps bytes that are not UTF-8, so they can be sent back unchanged.
-        with path.open(encoding="utf-8", errors="surrogateescape", newline="\n") as handle:
+        with open_log(path) as handle:
             yield from (line for line in handle if line.strip())
 
 
@@ -325,8 +348,40 @@ def comparable_result(sql: str) -> bool:
         return False
     if _SYSTEM_SCHEMA.search(_mask(sql, ("name",))[0]):
         return False
-    return not (re.search(r"\blimit\b", text, re.I) and not is_ordered(sql))
+    top, inner = _levels(text)
+    # LIMIT without an order picks any rows, and an order at another level does not change that.
+    return all(_ORDER.search(level) for level in (top, *inner) if _LIMIT.search(level))
+
+
+_ORDER = re.compile(r"\border by\b", re.I)
+_LIMIT = re.compile(r"\blimit\b", re.I)
 
 
 def is_ordered(sql: str) -> bool:
-    return re.search(r"\border by\b", _mask(sql, ())[0], re.I) is not None
+    """Whether the whole result has an order, not only a window or a subquery in it."""
+    return _ORDER.search(_levels(_mask(sql, ())[0])[0]) is not None
+
+
+def _levels(text: str) -> tuple[str, list[str]]:
+    """Split masked code into its outer level and the text directly inside each parenthesis."""
+    text = text.rstrip("; ")
+    while whole := re.fullmatch(r"\((.*)\)((?: ?limit [^()]*)?)", text, re.I | re.S):
+        depth = 0
+        for char in whole[1]:
+            depth += (char == "(") - (char == ")")
+            if depth < 0:
+                break
+        if depth:
+            break
+        text = f"{whole[1].strip()}{whole[2]}"
+    stack: list[list[str]] = [[]]
+    inner = []
+    for part in re.split(r"([()])", text):
+        if part == "(":
+            stack.append([])
+        elif part == ")" and len(stack) > 1:
+            inner.append(" ".join(stack.pop()))
+        else:
+            stack[-1].append(part)
+    inner += [" ".join(level) for level in stack[1:]]
+    return " ".join(stack[0]), inner

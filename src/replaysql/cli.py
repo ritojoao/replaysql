@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -59,7 +60,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _load(args: argparse.Namespace) -> Capture:
-    slow = {is_slow_log(path) for path in args.capture}
+    slow = {is_slow_log(path) for path in args.capture} - {None}
+    if not slow:
+        raise ValueError("the capture is empty")
     if len(slow) > 1:
         raise ValueError("slow logs and ProxySQL logs cannot be mixed")
     if True not in slow:
@@ -100,13 +103,14 @@ def main(argv: list[str] | None = None) -> int:
         _check_output(args.output)
         label = args.label or f"{args.host}:{args.port}"
         result = replay(capture, target, allow_writes=args.allow_writes, label=label)
-        args.output.write_text(json.dumps(result))
+        _write_private(args.output, json.dumps(result))
         done = sum(len(group["events"]) for group in result["digests"].values())
         print(f"{done} events on {result['version']}, notes: {result['notes']}")
         if is_incomplete(result):
             raise ValueError(
                 f"incomplete replay: {result['executed']} of {result['expected']} events, "
-                f"{result['session_failures']} sessions failed (check max_connections)"
+                f"{result['session_failures']} sessions failed or stopped early "
+                "(check max_connections)"
             )
         return 0
     except (OSError, ValueError, TargetRefused, Error) as error:
@@ -123,6 +127,17 @@ def _check_output(path: Path) -> None:
         path.unlink()
 
 
+def _write_private(path: Path, text: str) -> None:
+    """The result holds statement shapes, schema names and plans."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+        if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            try:
+                path.chmod(0o600)
+            except PermissionError:  # another owner's file; keep the measurements
+                print(f"warning: cannot make {path} private", file=sys.stderr)
+        handle.write(text)
+
+
 def _compare(args: argparse.Namespace) -> int:
     paths = [args.base, args.new] + ([args.repeat] if args.repeat else [])
     sides = [json.loads(path.read_text()) for path in paths]
@@ -132,6 +147,12 @@ def _compare(args: argparse.Namespace) -> int:
             raise ValueError("result file from another version of this tool")
     if len({side["capture"] for side in sides}) != 1:
         raise ValueError("the results come from different captures")
+    if args.repeat:
+        for name in ("version", "allow_writes"):
+            if sides[2][name] != base[name]:
+                raise ValueError(f"--repeat must be a second run like base, but {name} differs")
+        if sides[2] in (base, new):
+            raise ValueError("--repeat has the same content as another result, not a second run")
     findings = compare(
         base,
         new,
@@ -147,4 +168,9 @@ def _compare(args: argparse.Namespace) -> int:
     if proves_nothing(base):
         print("error: every read and write failed on base, nothing was tested", file=sys.stderr)
         return 2
-    return 1 if any(finding.regression for finding in findings) else 0
+    if any(finding.regression for finding in findings):
+        return 1
+    if never := sum(finding.never_ran for finding in findings):
+        print(f"error: {never} statements never worked on either side", file=sys.stderr)
+        return 2
+    return 0
