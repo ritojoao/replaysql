@@ -28,10 +28,14 @@ from .capture import (
     uses_clock,
 )
 
-FORMAT = 3  # 2: other temporal values, order and digests. 3: captured clock, settings
+# 2: other temporal values, order and digests. 3: captured clock, settings. 4: window, timeout
+FORMAT = 4
 CLIENT_ERROR = -1
+TIMED_OUT = -2  # stopped by --statement-timeout
 _LOST_CONNECTION = {2006, 2013, 2055, 4031}
+_NO_SUCH_THREAD = 1094
 _MAX_STATEMENTS = 200
+LEAD = 1.0  # seconds that a session connects before its first statement is due
 _GRACE = 2.0  # seconds that running statements get to finish after Ctrl-C
 _INTERRUPTED = "interrupted, later statements were not run"
 _STATUS = (
@@ -91,6 +95,7 @@ class Target:
     port: int
     user: str
     password: str
+    ssl_ca: str | None = None  # when set, the certificate and the host name must be valid
 
 
 class TargetRefused(RuntimeError):
@@ -109,6 +114,32 @@ def refuse_source(target: Target, servers: set[str]) -> None:
             raise TargetRefused(
                 f"{target.host}:{target.port} is the server this traffic was captured from"
             )
+
+
+def refuse_unknown_source(target: Target, capture: Capture) -> None:
+    if capture.needs_source and not capture.servers:
+        raise TargetRefused("this log does not name its server, so give the source as host:port")
+    refuse_source(target, capture.servers)
+
+
+def select(
+    capture: Capture, allow_writes: bool, notes: Counter[str]
+) -> tuple[list[Event], dict[str, str]]:
+    """Return the events that may run and the kind of every statement."""
+    allowed = {"read", "session"} | ({"write"} if allow_writes else set())
+    kinds = {event.sql: "" for event in capture.events}
+    for sql in kinds:
+        kinds[sql] = classify(sql)
+    runnable: list[Event] = []
+    for event in capture.events:
+        if kinds[event.sql] in allowed:
+            runnable.append(event)
+        else:
+            why = "administrative" if kinds[event.sql] == "never" else "write, not allowed"
+            notes[f"skipped: {why}"] += 1
+    if not runnable:
+        raise ValueError("nothing to replay in this capture")
+    return runnable, kinds
 
 
 def refuse_engine(version: str) -> None:
@@ -163,6 +194,14 @@ class Session:
         self._schema = ""
         # The server binds a prepared statement to the schema in use when it was prepared.
         self._statements: OrderedDict[tuple[str, str], Any] = OrderedDict()
+        # The driver refuses a server without TLS when it has to verify the certificate.
+        tls: dict[str, Any] = {}
+        if self._target.ssl_ca is not None:
+            tls = {
+                "ssl_ca": self._target.ssl_ca,
+                "ssl_verify_cert": True,
+                "ssl_verify_identity": True,
+            }
         self._conn = MySQLConnection(
             host=self._target.host,
             port=self._target.port,
@@ -171,6 +210,7 @@ class Session:
             autocommit=True,
             allow_local_infile=False,
             client_flags=[-ClientFlag.MULTI_STATEMENTS],
+            **tls,
         )
         keep_temporal_bytes(self._conn)
         if not self._allow_writes:
@@ -251,14 +291,118 @@ class Session:
         except (Error, OSError):  # a lost connection shows again in the statement itself
             return False
 
-    def _reconnect(self) -> None:
+    @property
+    def number(self) -> int:
+        """The connection id, as KILL wants it."""
+        return int(self._conn.connection_id or 0)
+
+    def absorb_kill(self) -> None:
+        """Give a KILL QUERY that came too late something else to stop than the next statement."""
+        try:
+            self._conn.cmd_query("DO 0")
+        except (Error, OSError):
+            pass
+
+    def reconnect(self) -> None:
         self.close()
         self._connect()
+
+    def send(self, sql: str) -> None:
+        self._conn.cmd_query(sql)
 
     def fetch(self, sql: str) -> list[Any]:
         self._conn.cmd_query(sql)
         rows: list[Any] = self._conn.get_rows(raw=True)[0]
         return [[None if v is None else bytes(v).decode() for v in row] for row in rows]
+
+
+class _Guard:
+    """The statement that one session is running, as the watchdog sees it."""
+
+    def __init__(self, session: Session, limit: float) -> None:
+        self.session = session
+        self._limit = limit
+        # Held to finish a statement and to kill it, so a kill never reaches the next one.
+        self.lock = threading.Lock()
+        self.deadline: float | None = None
+        self.fired = False
+
+    def begin(self) -> None:
+        with self.lock:
+            self.fired = False
+            self.deadline = time.perf_counter() + self._limit
+
+    def finish(self) -> bool:
+        """Return whether the statement was stopped."""
+        with self.lock:
+            self.deadline = None
+        if self.fired and not self.session.dead:
+            self.session.absorb_kill()
+        return self.fired
+
+
+class Watchdog:
+    """Stops statements that run longer than the limit, from a connection of its own.
+
+    The server has to stop them. A client that only gives up leaves the statement running there,
+    with its locks.
+    """
+
+    def __init__(self, target: Target, limit: float) -> None:
+        self._target = target
+        self._limit = limit
+        self._guards: dict[_Guard, None] = {}
+        self._stop = threading.Event()
+        self.failed = False
+        self._session = self._connect()
+        self._thread = threading.Thread(target=self._watch, daemon=True)
+        self._thread.start()
+
+    def _connect(self) -> Session:
+        session = Session(self._target, allow_writes=True)
+        # No traffic for hours is normal here.
+        session.send("SET SESSION wait_timeout = 31536000")
+        return session
+
+    def guard(self, session: Session) -> _Guard:
+        guard = _Guard(session, self._limit)
+        self._guards[guard] = None
+        return guard
+
+    def release(self, guard: _Guard) -> None:
+        self._guards.pop(guard, None)
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(_GRACE)
+        self._session.close()
+
+    def _watch(self) -> None:
+        while not self._stop.wait(min(0.05, self._limit / 10)):
+            for guard in list(self._guards):
+                deadline = guard.deadline
+                if deadline is None or guard.fired or time.perf_counter() < deadline:
+                    continue
+                with guard.lock:
+                    if guard.deadline == deadline and not self._kill(guard):
+                        self.failed = True
+                        return
+
+    def _kill(self, guard: _Guard) -> bool:
+        for retry in (False, True):
+            try:
+                if retry:
+                    self._session.close()
+                    self._session = self._connect()
+                self._session.send(f"KILL QUERY {guard.session.number}")
+            except Error as error:
+                if error.errno != _NO_SUCH_THREAD:
+                    continue
+            except OSError:
+                continue
+            guard.fired = True
+            return True
+        return False
 
 
 def fingerprint(rows: list[Any], ordered: bool) -> str:
@@ -275,26 +419,13 @@ def replay(
     allow_writes: bool,
     label: str,
     server_clock: bool = False,
+    statement_timeout: float | None = None,
 ) -> dict[str, Any]:
-    if capture.needs_source and not capture.servers:
-        raise TargetRefused("this log does not name its server, so give the source as host:port")
-    refuse_source(target, capture.servers)
+    refuse_unknown_source(target, capture)
     notes = Counter(capture.notes)
     if any(not addresses(server.rpartition(":")[0]) for server in capture.servers):
         notes["source host does not resolve here, only its name was checked"] = 1
-    allowed = {"read", "session"} | ({"write"} if allow_writes else set())
-    kinds = {event.sql: "" for event in capture.events}
-    for sql in kinds:
-        kinds[sql] = classify(sql)
-    runnable: list[Event] = []
-    for event in capture.events:
-        if kinds[event.sql] in allowed:
-            runnable.append(event)
-        else:
-            why = "administrative" if kinds[event.sql] == "never" else "write, not allowed"
-            notes[f"skipped: {why}"] += 1
-    if not runnable:
-        raise ValueError("nothing to replay in this capture")
+    runnable, kinds = select(capture, allow_writes, notes)
 
     # Not read-only: some engines fail there, before they can be named. It only reads anyway.
     control = Session(target, allow_writes=True)
@@ -316,7 +447,9 @@ def replay(
             if (kinds[sql] == "write" or uses_clock(sql)) and not needs_previous(sql)
         }
     )
-    outcomes, late, failures = _run_all(runnable, target, allow_writes, notes, clocked)
+    outcomes, late, failures = _run_all(
+        runnable, target, allow_writes, notes, clocked, statement_timeout
+    )
 
     # From here on nothing may throw away what was measured.
     status: dict[str, int] = {}
@@ -353,6 +486,8 @@ def replay(
         "version": version,
         "allow_writes": allow_writes,
         "clock": "server" if server_clock else "captured",
+        "window": capture.window,
+        "statement_timeout": statement_timeout,
         "settings": settings,
         "sessions": len({event.session for event in runnable}),
         "client_late_ms": late,
@@ -425,6 +560,7 @@ def _run_all(
     allow_writes: bool,
     notes: Counter[str] | None = None,
     clocked: set[str] | frozenset[str] = frozenset(),
+    timeout: float | None = None,
 ) -> tuple[dict[int, Outcome], dict[str, float], int]:
     by_session: dict[str, list[Event]] = {}
     for event in events:
@@ -440,9 +576,9 @@ def _run_all(
     refused: list[int] = []
     failures: list[str] = []
     stop = threading.Event()
-    lead = 1.0  # connect this many seconds before the first statement is due
     begun: list[tuple[float, float]] = []  # clock and CPU time at the first statement
-    origin = time.perf_counter() + lead - events[0].start_us / 1e6
+    watchdog = None if timeout is None else Watchdog(target, timeout)
+    origin = time.perf_counter() + LEAD - events[0].start_us / 1e6
 
     def work(own: list[Event]) -> None:
         try:
@@ -451,6 +587,7 @@ def _run_all(
             failures.append(type(error).__name__)
             return
         own_clock = False  # the captured client chose its own time, so leave it alone
+        guard = watchdog.guard(session) if watchdog else None
         try:
             for event in own:
                 comparable, ordered, timed, sets = checks[event.sql]
@@ -469,10 +606,15 @@ def _run_all(
                     return
                 if not begun:
                     begun.append((time.perf_counter(), time.process_time()))
+                if guard:
+                    guard.begin()
                 begin = time.perf_counter()
                 behind.append(max(0.0, begin - origin - event.start_us / 1e6))
                 errno, count, rows = session.attempt(event)
                 spent = int((time.perf_counter() - begin) * 1e6)
+                # The answer does not tell: a stopped SLEEP() returns a row and no error.
+                if guard and guard.finish() and not session.dead:
+                    errno, count, rows = TIMED_OUT, 0, []
                 if sets is not None and not errno:
                     own_clock = sets
                 same = comparable and (steady or not timed)
@@ -484,12 +626,14 @@ def _run_all(
         except Exception as error:  # a thread must never disappear without being counted
             failures.append(type(error).__name__)
         finally:
+            if watchdog and guard:
+                watchdog.release(guard)
             session.close()
 
     threads: list[threading.Thread] = []
     try:
         for own in sorted(by_session.values(), key=lambda items: items[0].start_us):
-            wait = origin + own[0].start_us / 1e6 - lead - time.perf_counter()
+            wait = origin + own[0].start_us / 1e6 - LEAD - time.perf_counter()
             if wait > 0:
                 time.sleep(wait)
             thread = threading.Thread(target=work, args=(own,), daemon=True)
@@ -505,6 +649,12 @@ def _run_all(
         failures.append("interrupted")
         if notes is not None:
             notes[_INTERRUPTED] = 1
+    if watchdog:
+        watchdog.close()
+        if watchdog.failed:
+            failures.append("timeout connection lost")
+            if notes is not None:
+                notes["--statement-timeout stopped working, its connection was lost"] = 1
     if notes is not None and refused:
         notes["captured time not set, the server clock was used"] = len(refused)
     # Copies, because a statement that outlived the grace time may still add its result.
@@ -561,13 +711,17 @@ _EXPLAINABLE = ("select", "with", "update", "delete", "insert", "replace", "(")
 
 def _explain(session: Session, event: Event) -> list[dict[str, str | None]] | None:
     """Return the plan, nothing for statements without one, or None when EXPLAIN fails."""
+    try:
+        return explain(session, event)
+    except (Error, UnicodeError, ValueError):
+        session.reconnect()
+        return None
+
+
+def explain(session: Session, event: Event) -> list[dict[str, str | None]]:
     if not shape(event.sql).lower().startswith(_EXPLAINABLE):
         return []
-    try:
-        _, rows, names = session.run(event, prefix="EXPLAIN FORMAT=TRADITIONAL ")
-    except (Error, UnicodeError, ValueError):
-        session._reconnect()
-        return None
+    _, rows, names = session.run(event, prefix="EXPLAIN FORMAT=TRADITIONAL ")
     wanted = ("table", "type", "key", "key_len", "rows", "Extra")
     plan = []
     for row in rows:

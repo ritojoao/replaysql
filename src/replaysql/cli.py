@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import stat
 import sys
@@ -13,9 +14,11 @@ from mysql.connector.errors import Error
 
 from . import __version__
 from .capture import Capture, classify, load
-from .compare import compare, proves_nothing, render
+from .check import FAIL, check
+from .compare import compare, render, report, verdict
 from .replay import FORMAT, Target, TargetRefused, addresses, is_incomplete, replay
 from .slowlog import is_slow_log, load_slow_log
+from .window import cut, parse_time, peak_sessions, show_time
 
 PASSWORD = "REPLAYSQL_PASSWORD"
 
@@ -26,8 +29,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     inspect = commands.add_parser("inspect", help="show what a capture holds")
+    ready = commands.add_parser(
+        "check",
+        help="test a target without running the capture, exit 2 if it is not ready",
+    )
     run = commands.add_parser("replay", help="replay a capture on one server")
-    for command in (inspect, run):
+    for command in (inspect, ready, run):
         command.add_argument("capture", nargs="+", type=Path, help="logs, format is detected")
         command.add_argument("--only-user", help="keep only this captured user")
         command.add_argument(
@@ -35,15 +42,36 @@ def _parser() -> argparse.ArgumentParser:
             action="store_true",
             help="ProxySQL only: read negative integer parameters as wrapped unsigned values",
         )
-    run.add_argument("--host", required=True)
-    run.add_argument("--port", type=int, default=3306)
-    run.add_argument("--user", required=True, help=f"the password is read from {PASSWORD}")
-    run.add_argument(
-        "--source",
-        metavar="HOST:PORT",
-        help="server the log came from, never replayed on; required for a slow log",
-    )
-    run.add_argument("--allow-writes", action="store_true", help="also replay writes")
+        command.add_argument(
+            "--from",
+            dest="begin",
+            metavar="TIME",
+            help="keep what starts at this time or later, such as 2026-01-31T10:00:00Z",
+        )
+        command.add_argument(
+            "--to", dest="end", metavar="TIME", help="keep what starts before this time"
+        )
+    for command in (ready, run):
+        command.add_argument("--host", required=True)
+        command.add_argument("--port", type=int, default=3306)
+        command.add_argument("--user", required=True, help=f"the password is read from {PASSWORD}")
+        command.add_argument(
+            "--ssl-ca",
+            metavar="FILE",
+            help="require TLS and a valid certificate for the name in --host; trust this CA too",
+        )
+        command.add_argument(
+            "--source",
+            metavar="HOST:PORT",
+            help="server the log came from, never replayed on; required for a slow log",
+        )
+        command.add_argument("--allow-writes", action="store_true", help="also replay writes")
+        command.add_argument(
+            "--statement-timeout",
+            type=_seconds,
+            metavar="SECONDS",
+            help="stop a statement on the server after this time; it counts as an error",
+        )
     run.add_argument(
         "--server-clock",
         action="store_true",
@@ -61,10 +89,25 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument("--min-count", type=int, default=5, help="executions needed (5)")
     report.add_argument("--ratio", type=float, default=2.0, help="slower by this factor (2)")
     report.add_argument("--min-ms", type=float, default=1.0, help="and by this many ms (1)")
+    report.add_argument("--json", action="store_true", help="print the report as JSON")
     return parser
 
 
+def _seconds(text: str) -> float:
+    value = float(text)
+    if not (value > 0 and math.isfinite(value)):
+        raise ValueError
+    return value
+
+
 def _load(args: argparse.Namespace) -> Capture:
+    # First, because a large capture takes long to read.
+    begin, end = (None if text is None else parse_time(text) for text in (args.begin, args.end))
+    capture = _read(args)
+    return capture if begin is None and end is None else cut(capture, begin, end)
+
+
+def _read(args: argparse.Namespace) -> Capture:
     slow = {is_slow_log(path) for path in args.capture} - {None}
     if not slow:
         raise ValueError("the capture is empty")
@@ -93,6 +136,10 @@ def main(argv: list[str] | None = None) -> int:
             if capture.events:
                 fastest = min(event.duration_us for event in capture.events) / 1e3
                 print(f"fastest statement: {fastest:.3f} ms")
+                first, last = capture.events[0].start_us, capture.events[-1].start_us
+                print(f"first: {show_time(first)}  last: {show_time(last)}")
+                print(f"seconds: {(last - first) / 1e6:.1f}")
+                print(f"most sessions at once: {peak_sessions(capture.events)}")
             print(f"notes: {dict(capture.notes)}")
             return 0
         if PASSWORD not in os.environ:
@@ -104,7 +151,20 @@ def main(argv: list[str] | None = None) -> int:
             if not addresses(host):
                 raise ValueError(f"cannot resolve --source {host}, give its IP address")
             capture.servers.add(args.source)
-        target = Target(args.host, args.port, args.user, os.environ[PASSWORD])
+        if args.ssl_ca is not None:
+            with open(args.ssl_ca, "rb"):
+                pass
+        target = Target(args.host, args.port, args.user, os.environ[PASSWORD], args.ssl_ca)
+        if args.command == "check":
+            lines = check(
+                capture,
+                target,
+                allow_writes=args.allow_writes,
+                statement_timeout=args.statement_timeout,
+            )
+            for level, text in lines:
+                print(f"{level:5} {text}")
+            return 2 if any(level == FAIL for level, _ in lines) else 0
         _check_output(args.output)
         label = args.label or f"{args.host}:{args.port}"
         result = replay(
@@ -113,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_writes=args.allow_writes,
             label=label,
             server_clock=args.server_clock,
+            statement_timeout=args.statement_timeout,
         )
         _write_private(args.output, json.dumps(result))
         done = sum(len(group["events"]) for group in result["digests"].values())
@@ -160,6 +221,8 @@ def _compare(args: argparse.Namespace) -> int:
         raise ValueError("the results come from different captures")
     if len({side["clock"] for side in sides}) != 1:
         raise ValueError("only some of the results used --server-clock, so NOW() differs")
+    if len({side["statement_timeout"] for side in sides}) != 1:
+        raise ValueError("the results used different values of --statement-timeout")
     if args.repeat:
         for name in ("version", "allow_writes"):
             if sides[2][name] != base[name]:
@@ -174,16 +237,12 @@ def _compare(args: argparse.Namespace) -> int:
         min_ms=args.min_ms,
         min_count=args.min_count,
     )
-    print(render(base, new, findings, sides[2] if args.repeat else None), end="")
-    if any(is_incomplete(side) for side in sides):
-        print("error: incomplete replay, see the top of the report", file=sys.stderr)
-        return 2
-    if proves_nothing(base):
-        print("error: every read and write failed on base, nothing was tested", file=sys.stderr)
-        return 2
-    if any(finding.regression for finding in findings):
-        return 1
-    if never := sum(finding.never_ran for finding in findings):
-        print(f"error: {never} statements never worked on either side", file=sys.stderr)
-        return 2
-    return 0
+    if args.json:
+        limits = {"ratio": args.ratio, "min_ms": args.min_ms, "min_count": args.min_count}
+        print(json.dumps(report(sides, findings, limits), indent=2))
+    else:
+        print(render(base, new, findings, sides[2] if args.repeat else None), end="")
+    result = verdict(sides, findings)
+    if result.message:
+        print(f"error: {result.message}", file=sys.stderr)
+    return result.exit_code
