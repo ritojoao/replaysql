@@ -156,6 +156,7 @@ The certificates that MySQL makes by itself do not pass this check.
 - Replay is read-only by default: writes are skipped and sessions are set to read only. `--allow-writes` turns this off.
 - It refuses a target with the same address and port as a server in the capture. A slow log does not hold that address, so `replay` stops until you give it with `--source`. It also stops when that name does not resolve. This check cannot see through a tunnel, a proxy or another DNS name, so check the host yourself. If a server name in a ProxySQL log does not resolve on your machine, only the name is compared, and a note says so.
 - It refuses TiDB and Vitess, which it finds by the version text of the server. This was tested with sample version texts, not with real servers.
+- `EXPLAIN` can run a stored function that writes. `check` and `replay` undo this with `ROLLBACK`, which does not work for tables without transactions, such as MyISAM.
 - A session that loses its connection stops. It does not continue on a new connection, because the rest of a transaction would run without its start.
 - `CALL`, `KILL`, `SET GLOBAL`, `PREPARE ... FROM`, changes to accounts, roles, servers and resource groups, and other administrative statements never run. A statement that cannot be read with certainty, for example with an open quote, counts as a write.
 - Give the replay user only the grants it needs. A read-only session does not stop `SET GLOBAL`, so this is your second protection.

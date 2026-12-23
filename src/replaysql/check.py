@@ -122,10 +122,7 @@ def _statements(
     try:
         for event in samples.values():
             try:
-                # EXPLAIN can run a stored function that writes, so undo it.
-                session.send("START TRANSACTION")
                 explain(session, event)
-                session.send("ROLLBACK")
             except (Error, UnicodeError, ValueError) as error:
                 failed.setdefault(getattr(error, "errno", None) or CLIENT_ERROR, []).append(event)
                 session.reconnect()

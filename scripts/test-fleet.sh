@@ -136,8 +136,10 @@ begin insert into log values (1); return 1; end//
 SQL
 checked 0 "1 of 1 statements" "$OUT/function.json" $A --user app --allow-writes
 [ "$(sql own -e 'select count(*) from t.log')" = 0 ] || fail "check changed data"
+run function $OWN function --allow-writes || fail "function replay"
+[ "$(sql own -e 'select count(*) from t.log')" = 1 ] || fail "the EXPLAIN of the replay changed data"
 sql own t -e "explain select * from busy where id = (select noted() from busy limit 1)" >/dev/null
-[ "$(sql own -e 'select count(*) from t.log')" = 1 ] || fail "a plain EXPLAIN no longer writes"
+[ "$(sql own -e 'select count(*) from t.log')" = 2 ] || fail "a plain EXPLAIN no longer writes"
 sql own -e "set global super_read_only=on"
 checked 2 "read-only, writes would fail" "$OUT/simple.json" $A --user app --allow-writes
 sql own -e "set global super_read_only=off; set global read_only=off"

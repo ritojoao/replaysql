@@ -213,9 +213,6 @@ def target(monkeypatch):
 
             reconnect = close
 
-            def send(self, sql):
-                pass
-
         def explain(session, event):
             if number := (broken or {}).get(event.sql):
                 raise ProgrammingError(errno=number)

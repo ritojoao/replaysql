@@ -721,7 +721,10 @@ def _explain(session: Session, event: Event) -> list[dict[str, str | None]] | No
 def explain(session: Session, event: Event) -> list[dict[str, str | None]]:
     if not shape(event.sql).lower().startswith(_EXPLAINABLE):
         return []
+    # EXPLAIN can run a stored function that writes, so undo it.
+    session.send("START TRANSACTION")
     _, rows, names = session.run(event, prefix="EXPLAIN FORMAT=TRADITIONAL ")
+    session.send("ROLLBACK")
     wanted = ("table", "type", "key", "key_len", "rows", "Extra")
     plan = []
     for row in rows:

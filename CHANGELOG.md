@@ -13,6 +13,10 @@ Added:
 - `compare --json` prints the report as JSON, with a stable `id` for each finding.
 - `inspect` shows the time range of the capture and the most sessions open at once.
 
+Fixed:
+
+- With `--allow-writes`, the `EXPLAIN` of a statement whose subquery calls a stored function that writes could change data on the target. It is now rolled back.
+
 ## 0.2.0 (2026-12-22)
 
 Result files have a new format. Files written by 0.1 are refused, so run `replay` again on both servers.
