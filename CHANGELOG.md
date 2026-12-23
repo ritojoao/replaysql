@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+Result files have a new format. Files written by 0.2 are refused, so run `replay` again on both servers.
+
+Added:
+
+- `replaysql check` tests a target before a replay: version, TLS, read-only state, free connections, privileges, and `EXPLAIN` on one sample of each statement.
+- `--from` and `--to` replay a part of the capture. Transactions are kept or dropped whole, and earlier `SET` statements are sent first.
+- `--statement-timeout` stops a statement that runs too long and counts it as the error `timeout`.
+- `--ssl-ca` requires TLS and verifies the certificate and the host name.
+- `compare --json` prints the report as JSON, with a stable `id` for each finding.
+- `inspect` shows the time range of the capture and the most sessions open at once.
+
+Fixed:
+
+- With `--allow-writes`, the `EXPLAIN` of a statement whose subquery calls a stored function that writes could change data on the target. It is now rolled back.
+
 ## 0.2.0 (2026-12-22)
 
 Result files have a new format. Files written by 0.1 are refused, so run `replay` again on both servers.

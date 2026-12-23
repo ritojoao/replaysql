@@ -54,6 +54,7 @@ class Capture:
     servers: set[str] = field(default_factory=set)
     notes: Counter[str] = field(default_factory=Counter)
     needs_source: bool = False  # the log does not say which server it came from
+    window: list[str | None] = field(default_factory=lambda: [None, None])  # --from and --to
 
     def identity(self) -> str:
         """Two results can only be compared when they come from the same events."""

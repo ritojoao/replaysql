@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from .replay import is_incomplete
+from . import __version__
+from .replay import CLIENT_ERROR, TIMED_OUT, is_incomplete
 from .slowlog import UNKNOWN_ERRORS
 
 
@@ -45,6 +47,19 @@ class Finding:
     @property
     def ratio(self) -> float:
         return self.new_ms / max(self.base_ms, 0.001)
+
+    @property
+    def id(self) -> str:
+        """The same for one schema and statement shape in every capture."""
+        text = f"{self.key.partition('|')[0]}\0{self.sql}"
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class Verdict:
+    name: str
+    exit_code: int
+    message: str = ""
 
 
 def _at(values: list[int], share: float) -> float:
@@ -144,6 +159,77 @@ def proves_nothing(base: dict[str, Any]) -> bool:
     return bool(groups) and all(e[1] for g in groups for e in g["events"].values())
 
 
+def verdict(sides: list[dict[str, Any]], findings: list[Finding]) -> Verdict:
+    """The one answer behind the exit code and the JSON report. `sides` starts with base."""
+    if any(is_incomplete(side) for side in sides):
+        return Verdict("incomplete", 2, "incomplete replay, see the top of the report")
+    if proves_nothing(sides[0]):
+        return Verdict("nothing_tested", 2, "every read and write failed on base, nothing tested")
+    if any(finding.regression for finding in findings):
+        return Verdict("regression", 1)
+    if never := sum(finding.never_ran for finding in findings):
+        return Verdict("not_all_tested", 2, f"{never} statements never worked on either side")
+    return Verdict("no_regression", 0)
+
+
+REPORT_VERSION = 1
+
+
+def report(
+    sides: list[dict[str, Any]], findings: list[Finding], limits: dict[str, float]
+) -> dict[str, Any]:
+    """The comparison as data. A new `schema_version` means that a field changed its meaning."""
+    base, new = sides[:2]
+    repeat = sides[2] if len(sides) > 2 else None
+    result = verdict(sides, findings)
+    about = ("label", "version", "expected", "executed", "session_failures", "status", "notes")
+    return {
+        "schema_version": REPORT_VERSION,
+        "tool_version": __version__,
+        "verdict": result.name,
+        "exit_code": result.exit_code,
+        "message": result.message,
+        "limits": limits,
+        "capture": base["capture"],
+        "window": base["window"],
+        "statement_timeout": base["statement_timeout"],
+        "base": {name: base[name] for name in about},
+        "new": {name: new[name] for name in about},
+        "repeat": {name: repeat[name] for name in about} if repeat else None,
+        "warnings": [
+            line.removeprefix("> ").replace("**", "")
+            for line in _warnings(base, new, repeat)
+            if line
+        ],
+        "settings": [{"name": name, "base": a, "new": b} for name, a, b in _different(base, new)],
+        "findings": [_as_data(finding) for finding in findings],
+    }
+
+
+def _as_data(f: Finding) -> dict[str, Any]:
+    return {
+        "id": f.id,
+        "schema": f.key.partition("|")[0],
+        "sql": f.sql,
+        "regression": f.regression,
+        "tags": [tag.lower().replace(",", "").replace(" ", "_") for tag in _tags(f)],
+        "executions": f.count,
+        "median_ms": [f.base_ms, f.new_ms],
+        "p95_ms": [f.base_p95, f.new_p95],
+        "total_ms": [round(f.base_total, 3), round(f.new_total, 3)],
+        "different_results": f.result_diff,
+        "different_row_counts": f.rows_diff,
+        "new_errors": {_error(n): count for n, count in f.new_errors.items()},
+        "failed_on_both": {_error(n): count for n, count in f.both_failed.items()},
+        "never_worked": f.never_ran,
+        "plans": {"base": f.plans[0], "new": f.plans[1]} if f.plans else None,
+    }
+
+
+def _error(number: int) -> str:
+    return {TIMED_OUT: "timeout", CLIENT_ERROR: "client error"}.get(number, str(number))
+
+
 def _worse(before: float, after: float, ratio: float, min_ms: float) -> bool:
     return after >= before * ratio and after - before >= min_ms
 
@@ -168,6 +254,12 @@ def render(
         "In each group below, the statement that added the most time comes first.",
         "",
     ]
+    if any(base["window"]):
+        begin = base["window"][0] or "the start of the capture"
+        end = base["window"][1] or "its end"
+        out += [f"Only the traffic from {begin} to {end} was replayed.", ""]
+    if base["statement_timeout"] is not None:
+        out += [f"Statements were stopped after {base['statement_timeout']:g} s.", ""]
     warnings = _warnings(base, new, repeat)
     untested = sum(sum(f.both_failed.values()) for f in findings)
     if untested:
@@ -305,10 +397,10 @@ def _section(f: Finding) -> list[str]:
     if f.rows_diff:
         out.append(f"{f.rows_diff} executions returned or changed a different number of rows.")
     if f.new_errors:
-        errors = ", ".join(f"{number} ({count}x)" for number, count in f.new_errors.items())
+        errors = ", ".join(f"{_error(n)} ({count}x)" for n, count in f.new_errors.items())
         out.append(f"New errors: {errors}.")
     if f.both_failed:
-        errors = ", ".join(f"{number} ({count}x)" for number, count in f.both_failed.items())
+        errors = ", ".join(f"{_error(n)} ({count}x)" for n, count in f.both_failed.items())
         out.append(f"Failed on both sides, errors on base: {errors}.")
     if f.plans:
         out += [
