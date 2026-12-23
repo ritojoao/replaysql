@@ -44,6 +44,11 @@ def _parser() -> argparse.ArgumentParser:
         help="server the log came from, never replayed on; required for a slow log",
     )
     run.add_argument("--allow-writes", action="store_true", help="also replay writes")
+    run.add_argument(
+        "--server-clock",
+        action="store_true",
+        help="let NOW() return the current time, not the time of the capture",
+    )
     run.add_argument("--label", help="name shown in the report")
     run.add_argument("-o", "--output", type=Path, required=True)
 
@@ -102,7 +107,13 @@ def main(argv: list[str] | None = None) -> int:
         target = Target(args.host, args.port, args.user, os.environ[PASSWORD])
         _check_output(args.output)
         label = args.label or f"{args.host}:{args.port}"
-        result = replay(capture, target, allow_writes=args.allow_writes, label=label)
+        result = replay(
+            capture,
+            target,
+            allow_writes=args.allow_writes,
+            label=label,
+            server_clock=args.server_clock,
+        )
         _write_private(args.output, json.dumps(result))
         done = sum(len(group["events"]) for group in result["digests"].values())
         print(f"{done} events on {result['version']}, notes: {result['notes']}")
@@ -147,6 +158,8 @@ def _compare(args: argparse.Namespace) -> int:
             raise ValueError("result file from another version of this tool")
     if len({side["capture"] for side in sides}) != 1:
         raise ValueError("the results come from different captures")
+    if len({side["clock"] for side in sides}) != 1:
+        raise ValueError("only some of the results used --server-clock, so NOW() differs")
     if args.repeat:
         for name in ("version", "allow_writes"):
             if sides[2][name] != base[name]:

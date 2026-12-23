@@ -74,6 +74,9 @@ def types():
     plain.execute("insert into x(s) values('100%s ? \\\\ '' done')")
     plain.execute("select count(*) from x where s like '%s%'")
     plain.fetchall()
+    plain.execute("insert into stamp() values()")
+    plain.execute("select now(6), curdate()")
+    plain.fetchall()
     try:
         plain.execute("select nope from x")
     except Exception:

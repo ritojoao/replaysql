@@ -104,9 +104,13 @@ replaysql replay replay.log --source prod-db:3306 --host new --user replay -o ne
 
 Replayed writes change the data. Restore the backup before you replay again on the same server.
 
+Before each write, and before each read that uses `NOW()`, `CURDATE()` or a similar function, `replay` runs `SET TIMESTAMP` with the captured time. Every server then stores and returns the same time, and a filter such as `created_at > NOW() - INTERVAL 1 DAY` finds the rows it found in the capture. This is never part of the measured time, but it is one more round trip, so it can add delay to a session that is already behind the captured pace. Use `--server-clock` on every replay to turn it off.
+
 A statement is slower when its median, or its p95 with 20 executions or more, grows by 2 times and by 1 ms. It needs 5 executions. With fewer, a slow statement is listed as `MAYBE SLOWER` and does not change the exit code. Change this with `--ratio`, `--min-ms` and `--min-count`.
 
 `compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections, a connection was lost or you pressed Ctrl-C. `replay` does the same. `compare` also exits with 2 when every read and write failed on the base, because then nothing was tested. A statement that fails on both sides, with no error in the capture, is listed as `FAILED ON BOTH SIDES`. When none of its executions worked and there is no regression, `compare` exits with 2, because that statement was not tested. A changed plan alone is reported but is not a regression.
+
+In each group of the report, the statement that added the most total time comes first. The total counts only the executions that worked on both sides. The report also lists the server settings that differ between the two servers, from a fixed list of settings that can change results, plans or latency, and shows when the repeat server is not configured like the base.
 
 Different results count as a regression only when both replays were read-only. When writes are replayed, a read can run just before or just after a write of another session, so the difference is reported but does not change the exit code.
 
@@ -129,6 +133,8 @@ Different results count as a regression only when both replays were read-only. W
 - Order is kept inside each session. Between sessions only the timing is kept, so lock conflicts can differ from run to run.
 - A slow server delays the later statements of the same session.
 - All sessions use one MySQL account.
+- `SYSDATE()` ignores the captured time. A statement that reads `ROW_COUNT()`, `@@warning_count` or `@@error_count` gets no `SET` before it, because that would clear the value. It uses the last time set in its session, or the clock of the server, and its result is not compared when it depends on the time. A session that sets its own `timestamp` keeps it.
+- A view, trigger or stored function can use `NOW()` without showing it in the statement. A read of this kind gets the last time set in its session, or the clock of the server.
 - Each captured client session opens one connection. ProxySQL may have used fewer, so raise `max_connections` on the target if needed.
 - A deadlock or lock timeout that happens only on the new server is reported as a new error, even if it was chance. Run the replay again to confirm.
 - The client is one Python process. The report warns when the replay runs behind the captured pace and shows how much CPU the client used. High traffic has not been measured.

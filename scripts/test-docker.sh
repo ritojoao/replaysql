@@ -63,6 +63,20 @@ for s in $SERVERS; do
   done
 done
 sql src -e 'select * from t.x'
+echo "--- the captured time is the time of every replay"
+at="select unix_timestamp(at) from t.stamp"
+for n in a1 a2 b c; do
+  [ "$(sql a1 -e "$at")" = "$(sql "$n" -e "$at")" ] || fail "stored time differs on $n"
+done
+echo "$(sql src -e "$at") $(sql a1 -e "$at")" |
+  awk '{d=$1-$2; print "source and replay differ by", d, "s"; exit !(NF==2 && d<1 && d>-1)}' || fail "stored time"
+uv run python - "$OUT"/{a1,a2,b,c}.json <<'PY' || fail "NOW() was not compared"
+import json, sys
+seen = [{e[3] for g in json.load(open(p))["digests"].values() if "now(" in g["sql"]
+         for e in g["events"].values()} for p in sys.argv[1:]]
+print(seen)
+sys.exit(seen[0] in (set(), {""}) or any(one != seen[0] for one in seen))
+PY
 for pair in "a3 0" "b 1" "c 0"; do
   read -r n want <<<"$pair"
   $R compare "$OUT/a1.json" "$OUT/$n.json" --repeat "$OUT/a2.json" > "$OUT/a1-$n.md"; got=$?

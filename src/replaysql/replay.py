@@ -16,9 +16,19 @@ from mysql.connector.constants import ClientFlag
 from mysql.connector.errors import Error
 from mysql.connector.protocol import MySQLProtocol
 
-from .capture import Capture, Event, classify, comparable_result, is_ordered, shape
+from .capture import (
+    Capture,
+    Event,
+    classify,
+    comparable_result,
+    is_ordered,
+    needs_previous,
+    sets_clock,
+    shape,
+    uses_clock,
+)
 
-FORMAT = 2  # 2: temporal values, order and digests are read in another way
+FORMAT = 3  # 2: other temporal values, order and digests. 3: captured clock, settings
 CLIENT_ERROR = -1
 _LOST_CONNECTION = {2006, 2013, 2055, 4031}
 _MAX_STATEMENTS = 200
@@ -30,6 +40,48 @@ _STATUS = (
     "Innodb_rows_read",
     "Handler_read_rnd_next",
     "Created_tmp_disk_tables",
+)
+# Settings that change results, plans or latency. Reported only where two servers differ.
+_SETTINGS = (
+    "binlog_format",
+    "character_set_server",
+    "collation_server",
+    "eq_range_index_dive_limit",
+    "group_concat_max_len",
+    "innodb_adaptive_hash_index",
+    "innodb_buffer_pool_instances",
+    "innodb_buffer_pool_size",
+    "innodb_change_buffering",
+    "innodb_deadlock_detect",
+    "innodb_doublewrite",
+    "innodb_flush_log_at_trx_commit",
+    "innodb_flush_method",
+    "innodb_io_capacity",
+    "innodb_lock_wait_timeout",
+    "innodb_log_buffer_size",
+    "innodb_page_size",
+    "innodb_redo_log_capacity",
+    "internal_tmp_mem_storage_engine",
+    "join_buffer_size",
+    "log_bin",
+    "lower_case_table_names",
+    "max_connections",
+    "max_execution_time",
+    "max_heap_table_size",
+    "optimizer_switch",
+    "performance_schema",
+    "range_optimizer_max_mem_size",
+    "read_rnd_buffer_size",
+    "slow_query_log",
+    "sort_buffer_size",
+    "sql_mode",
+    "sync_binlog",
+    "system_time_zone",
+    "table_open_cache",
+    "temptable_max_ram",
+    "time_zone",
+    "tmp_table_size",
+    "transaction_isolation",
 )
 
 
@@ -191,6 +243,14 @@ class Session:
             self.dead = True
             return CLIENT_ERROR, 0, []
 
+    def set_clock(self, start_us: int) -> bool:
+        """Give NOW() the captured time. Return whether the server accepted it."""
+        try:
+            self._conn.cmd_query(f"SET TIMESTAMP={start_us // 10**6}.{start_us % 10**6:06d}")
+            return True
+        except (Error, OSError):  # a lost connection shows again in the statement itself
+            return False
+
     def _reconnect(self) -> None:
         self.close()
         self._connect()
@@ -208,7 +268,14 @@ def fingerprint(rows: list[Any], ordered: bool) -> str:
     return hashlib.sha256("\n".join(items).encode("utf-8", "replace")).hexdigest()[:16]
 
 
-def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) -> dict[str, Any]:
+def replay(
+    capture: Capture,
+    target: Target,
+    *,
+    allow_writes: bool,
+    label: str,
+    server_clock: bool = False,
+) -> dict[str, Any]:
     if capture.needs_source and not capture.servers:
         raise TargetRefused("this log does not name its server, so give the source as host:port")
     refuse_source(target, capture.servers)
@@ -235,10 +302,21 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
         about = control.fetch("SELECT @@version, @@version_comment")[0]
         refuse_engine(" ".join(map(str, about)))
         version = about[0]
+        settings = _variables(control)
         before = _status(control)
     finally:
         control.close()
-    outcomes, late, failures = _run_all(runnable, target, allow_writes, notes)
+    # A write may store the time through a column default, which its text does not show.
+    clocked = (
+        set()
+        if server_clock
+        else {
+            sql
+            for sql in {event.sql for event in runnable}
+            if (kinds[sql] == "write" or uses_clock(sql)) and not needs_previous(sql)
+        }
+    )
+    outcomes, late, failures = _run_all(runnable, target, allow_writes, notes, clocked)
 
     # From here on nothing may throw away what was measured.
     status: dict[str, int] = {}
@@ -246,7 +324,7 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
     if not notes[_INTERRUPTED]:
         try:
             status = _counters(target, before, notes)
-            _read_plans(target, allow_writes, runnable, kinds, plans, notes)
+            _read_plans(target, allow_writes, runnable, kinds, plans, notes, clocked)
         except KeyboardInterrupt:
             notes["interrupted after the replay, counters or plans are missing"] = 1
     notes["read returned another row count than in the capture"] = sum(
@@ -274,6 +352,8 @@ def replay(capture: Capture, target: Target, *, allow_writes: bool, label: str) 
         "label": label,
         "version": version,
         "allow_writes": allow_writes,
+        "clock": "server" if server_clock else "captured",
+        "settings": settings,
         "sessions": len({event.session for event in runnable}),
         "client_late_ms": late,
         "session_failures": failures,
@@ -306,16 +386,23 @@ def _read_plans(
     kinds: dict[str, str],
     plans: Plans,
     notes: Counter[str],
+    clocked: set[str],
 ) -> None:
     try:
         # A read-only session refuses to explain a write, so this one follows allow_writes.
         explainer = Session(target, allow_writes)
         try:
-            notes["EXPLAIN failed"] = _explain_all(explainer, events, kinds, plans)
+            notes["EXPLAIN failed"] = _explain_all(explainer, events, kinds, plans, clocked)
         finally:
             explainer.close()
     except (Error, OSError):
         notes["EXPLAIN stopped, connection lost after the replay"] = 1
+
+
+def _variables(session: Session) -> dict[str, str]:
+    names = ",".join(f"'{name}'" for name in _SETTINGS)
+    rows = session.fetch(f"SHOW GLOBAL VARIABLES WHERE Variable_name IN ({names})")
+    return {name: value or "" for name, value in rows}
 
 
 def _status(session: Session) -> dict[str, int]:
@@ -333,7 +420,11 @@ Plans = dict[int, list[dict[str, str | None]]]
 
 
 def _run_all(
-    events: list[Event], target: Target, allow_writes: bool, notes: Counter[str] | None = None
+    events: list[Event],
+    target: Target,
+    allow_writes: bool,
+    notes: Counter[str] | None = None,
+    clocked: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[dict[int, Outcome], dict[str, float], int]:
     by_session: dict[str, list[Event]] = {}
     for event in events:
@@ -343,8 +434,10 @@ def _run_all(
     behind: list[float] = []
     # Done before the clock starts, so that it does not compete with the measured statements.
     checks = {
-        sql: (comparable_result(sql), is_ordered(sql)) for sql in {event.sql for event in events}
+        sql: (comparable_result(sql), is_ordered(sql), uses_clock(sql), sets_clock(sql))
+        for sql in {event.sql for event in events}
     }
+    refused: list[int] = []
     failures: list[str] = []
     stop = threading.Event()
     lead = 1.0  # connect this many seconds before the first statement is due
@@ -357,8 +450,16 @@ def _run_all(
         except Exception as error:
             failures.append(type(error).__name__)
             return
+        own_clock = False  # the captured client chose its own time, so leave it alone
         try:
             for event in own:
+                comparable, ordered, timed, sets = checks[event.sql]
+                steady = own_clock
+                if event.sql in clocked and not own_clock:
+                    # Before the wait, so that it takes no time from the statement.
+                    steady = session.set_clock(event.start_us)
+                    if not steady:
+                        refused.append(event.id)
                 wait = origin + event.start_us / 1e6 - time.perf_counter()
                 if wait > 0:
                     time.sleep(wait)
@@ -372,8 +473,10 @@ def _run_all(
                 behind.append(max(0.0, begin - origin - event.start_us / 1e6))
                 errno, count, rows = session.attempt(event)
                 spent = int((time.perf_counter() - begin) * 1e6)
-                comparable, ordered = checks[event.sql]
-                digest = fingerprint(rows, ordered) if comparable and not errno else ""
+                if sets is not None and not errno:
+                    own_clock = sets
+                same = comparable and (steady or not timed)
+                digest = fingerprint(rows, ordered) if same and not errno else ""
                 outcomes[event.id] = (spent, errno, count, digest)
                 if session.dead:
                     failures.append("connection lost")
@@ -402,6 +505,8 @@ def _run_all(
         failures.append("interrupted")
         if notes is not None:
             notes[_INTERRUPTED] = 1
+    if notes is not None and refused:
+        notes["captured time not set, the server clock was used"] = len(refused)
     # Copies, because a statement that outlived the grace time may still add its result.
     outcomes, late, behind = dict(outcomes), list(late), list(behind)
     clock, cpu = begun[0] if begun else (0.0, 0.0)
@@ -421,7 +526,13 @@ def _run_all(
     )
 
 
-def _explain_all(session: Session, events: list[Event], kinds: dict[str, str], plans: Plans) -> int:
+def _explain_all(
+    session: Session,
+    events: list[Event],
+    kinds: dict[str, str],
+    plans: Plans,
+    clocked: set[str],
+) -> int:
     """Explain up to three executions per statement into `plans`, and return the failures.
 
     The choice uses only the capture (fastest, median and slowest), so two servers explain the
@@ -435,6 +546,8 @@ def _explain_all(session: Session, events: list[Event], kinds: dict[str, str], p
     for own in groups.values():
         own.sort(key=lambda event: (event.duration_us, event.id))
         for event in {e.id: e for e in (own[0], own[len(own) // 2], own[-1])}.values():
+            if event.sql in clocked:
+                session.set_clock(event.start_us)
             plan = _explain(session, event)
             if plan is None:
                 failed += 1

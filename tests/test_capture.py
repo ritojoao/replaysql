@@ -104,7 +104,8 @@ def test_shape_hides_values():
     [
         ("select a from t", True),
         ("select a from t where s='now()'", True),
-        ("select now()", False),
+        ("select now()", True),  # the replay sets the time
+        ("select sysdate()", False),
         ("select a from t limit 1", False),
         ("select a from t order by a limit 1", True),
         ("select @@version", False),
