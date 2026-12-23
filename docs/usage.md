@@ -1,0 +1,115 @@
+# Usage
+
+## Capture
+
+**Both logs hold real values from your queries.** Treat them like a copy of the database.
+
+Take the backup as close as possible to the start of the capture.
+
+| | ProxySQL | Slow query log |
+|---|---|---|
+| Prepared statements | replayed as prepared statements | replayed as text, with the values in place |
+| Errors of the original run | yes | only with `log_slow_extra=ON`, and never syntax errors |
+| Address of the source server | in the log | you give it with `--source` |
+
+### ProxySQL
+
+In the ProxySQL admin interface (tested with 3.0.14):
+
+```sql
+SET mysql-eventslog_filename='/var/lib/proxysql/events';
+SET mysql-eventslog_format=2;
+SET mysql-eventslog_stmt_parameters=1;
+SET mysql-eventslog_default_log=1;
+LOAD MYSQL VARIABLES TO RUNTIME;
+```
+
+Set `mysql-eventslog_default_log=0` and load the variables again when you have enough traffic.
+
+### Slow query log
+
+Tested with the file format of MySQL 8.0.41 and 8.4.13. On the source server, write down the current values first, then:
+
+```sql
+SET GLOBAL slow_query_log_file='/var/lib/mysql/replay.log';
+SET GLOBAL log_slow_extra=ON;
+SET GLOBAL log_slow_admin_statements=ON;
+SET GLOBAL long_query_time=0;
+SET GLOBAL slow_query_log=ON;
+```
+
+Check that `log_output` includes `FILE` and that `min_examined_row_limit` is 0. Without `log_slow_admin_statements`, `ALTER TABLE` and `CREATE INDEX` are missing from the log.
+
+**This logs almost every statement.** It adds work to the server and the file can grow fast. Watch the disk, keep the capture short and put the old values back at the end.
+
+`long_query_time` changes only for new connections. Connections that are already open, such as those of a pool, keep the old value until they reconnect.
+
+With a higher `long_query_time` the capture is partial: `BEGIN`, `COMMIT` and fast writes are missing. `inspect` prints the fastest statement so you can check this.
+
+## Replay and compare
+
+```bash
+export REPLAYSQL_PASSWORD=...
+replaysql inspect events.*
+replaysql replay events.* --host old-1 --user replay --allow-writes -o old-1.json
+replaysql replay events.* --host old-2 --user replay --allow-writes -o old-2.json
+replaysql replay events.* --host new --user replay --allow-writes -o new.json
+replaysql compare old-1.json new.json --repeat old-2.json > report.md
+```
+
+For a slow log, `replay` also needs the address of the server it came from:
+
+```bash
+replaysql replay replay.log --source prod-db:3306 --host new --user replay -o new.json
+```
+
+`--repeat` takes a second replay on a server equal to the base, with the same version and the same `--allow-writes`. It is used as the noise level: latency must be worse than both, and a result or row count that already differs between those two is not reported. An error seen in the repeat is reported only when it is 2 times as frequent on the new server (`--ratio`). Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it. On a busy machine, equal servers can still look 2 times slower on short statements, in the median too. Run nothing else on the machine, and replay again before you trust a result with no plan change.
+
+Replayed writes change the data. Restore the backup before you replay again on the same server.
+
+Before each write, and before each read that uses `NOW()`, `CURDATE()` or a similar function, `replay` runs `SET TIMESTAMP` with the captured time. Every server then stores and returns the same time, and a filter such as `created_at > NOW() - INTERVAL 1 DAY` finds the rows it found in the capture. This is never part of the measured time, but it is one more round trip, so it can add delay to a session that is already behind the captured pace. Use `--server-clock` on every replay to turn it off.
+
+A statement is slower when its median, or its p95 with 20 executions or more, grows by 2 times and by 1 ms. It needs 5 executions. With fewer, a slow statement is listed as `MAYBE SLOWER` and does not change the exit code. Change this with `--ratio`, `--min-ms` and `--min-count`.
+
+`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections, a connection was lost or you pressed Ctrl-C. `replay` does the same. `compare` also exits with 2 when every read and write failed on the base, because then nothing was tested. A statement that fails on both sides, with no error in the capture, is listed as `FAILED ON BOTH SIDES`. When none of its executions worked and there is no regression, `compare` exits with 2, because that statement was not tested. A changed plan alone is reported but is not a regression.
+
+In each group of the report, the statement that added the most total time comes first. The total counts only the executions that worked on both sides. The report also lists the server settings that differ between the two servers, from a fixed list of settings that can change results, plans or latency, and shows when the repeat server is not configured like the base.
+
+Different results count as a regression only when both replays were read-only. When writes are replayed, a read can run just before or just after a write of another session, so the difference is reported but does not change the exit code.
+
+### Check a target first
+
+`check` takes the same options as `replay` and does not run the capture. It exits with 2 when the target is not ready.
+
+```bash
+replaysql check events.* --host new --user replay --allow-writes
+```
+
+It reports the server version, TLS, a read-only server, the connections that the capture needs against those that are free, and privileges that the replay user should not have. It also runs `EXPLAIN` on one sample of each statement, so a missing table or grant appears before the replay. A statement that passes here can still fail in the replay.
+
+### Replay a part of the capture
+
+`inspect` shows the first and the last statement and the most sessions open at once. Use `--from` and `--to` to cut a window. `--to` is not included. A time without an offset is UTC.
+
+```bash
+replaysql replay events.* --from 2026-09-21T14:00:00Z --to 2026-09-21T14:10:00Z --host new --user replay -o new.json
+```
+
+- A transaction is kept or dropped whole, by the time of its first statement. A kept transaction can end after `--to`.
+- The `SET` statements that a session ran before the window are sent when that session starts. Temporary tables and statements prepared with SQL before the window are not recreated.
+- Take the backup as close as possible to `--from`. The writes before it are not replayed.
+- `compare` refuses results from different windows.
+
+### Stop slow statements
+
+`--statement-timeout 30` stops each statement that runs for more than 30 seconds, reads and writes, and counts it as the error `timeout`. Without it, one bad plan can hold a session for hours. It uses one more connection, which sends `KILL QUERY`. `compare` refuses results with different limits.
+
+### Verified TLS
+
+Without `--ssl-ca`, the connection uses TLS when the server offers it, but the server is not verified. `--ssl-ca ca.pem` requires TLS and a valid certificate for the name in `--host`. The certificate authorities of the system are trusted too.
+
+The certificates that MySQL makes by itself do not pass this check.
+
+### Use in CI
+
+`compare --json` prints the report as JSON, with the same exit code: 0 for no regression, 1 for a regression and 2 for an incomplete replay. `findings` holds everything in the report, so use the exit code or `verdict`, and filter on `regression`. Each finding has an `id` that stays the same between runs. `schema_version` changes when a field is removed or changes its meaning. The JSON holds table and column names, but not literal values.
