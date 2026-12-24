@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import os
@@ -272,12 +273,17 @@ def _write_private(path: Path, text: str) -> None:
     """The result holds statement shapes, schema names and plans."""
     # A device, a pipe or /dev/stdout cannot be replaced by another file.
     special = os.path.abspath(path).startswith(("/dev/", "/proc/"))
-    if not special and (path.is_file() or not path.exists()):
+    # A new file would leave the other names of a hard link with the old content.
+    linked = path.is_file() and path.stat().st_nlink > 1
+    if not special and not linked and (path.is_file() or not path.exists()):
         try:
             _replace(path.resolve(), text)
             return
-        except PermissionError:  # the directory or the file cannot be replaced, only written
-            pass
+        except OSError as error:
+            # The file can be written but not replaced, such as a mounted file. A full disk
+            # is not one of these: writing in place would empty the old result.
+            if error.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY, errno.EROFS):
+                raise
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
         if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             try:
@@ -292,6 +298,9 @@ def _replace(path: Path, text: str) -> None:
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=".replaysql-", suffix=".tmp")
     try:
         with os.fdopen(handle, "w") as out:
+            if path.exists() and hasattr(os, "fchown"):  # the owner stays, also under sudo
+                old = path.stat()
+                os.fchown(out.fileno(), old.st_uid, old.st_gid)
             out.write(text)
             out.flush()
             os.fsync(out.fileno())

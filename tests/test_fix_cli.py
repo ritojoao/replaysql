@@ -185,6 +185,42 @@ def test_a_file_in_a_read_only_directory_is_still_written(tmp_path):
     assert path.read_text() == "{}"
 
 
+@pytest.mark.parametrize("code", [errno.EBUSY, errno.EROFS, errno.EPERM])
+def test_a_file_that_cannot_be_replaced_is_written(tmp_path, monkeypatch, code):
+    def refuse(*args):
+        raise OSError(code, os.strerror(code))
+
+    path = tmp_path / "o.json"
+    path.write_text("old")
+    monkeypatch.setattr(cli.os, "replace", refuse)
+    cli._save(path, "{}")
+    assert path.read_text() == "{}" and list(tmp_path.iterdir()) == [path]
+
+
+def test_a_hard_link_sees_the_new_result(tmp_path):
+    path, other = tmp_path / "o.json", tmp_path / "other.json"
+    path.write_text("old")
+    other.hardlink_to(path)
+    cli._write_private(path, "{}")
+    assert other.read_text() == "{}"
+
+
+def test_the_group_of_the_old_file_is_kept(tmp_path):
+    path = tmp_path / "o.json"
+    path.write_text("old")
+    groups = [group for group in os.getgroups() if group != path.stat().st_gid]
+    for group in groups:
+        try:
+            os.chown(path, -1, group)
+            break
+        except OSError:
+            continue
+    else:
+        pytest.skip("no second group to give the file")
+    cli._write_private(path, "{}")
+    assert path.stat().st_gid == group and path.read_text() == "{}"
+
+
 def test_a_device_is_written_directly(monkeypatch):
     monkeypatch.setattr(cli.tempfile, "mkstemp", full_disk)
     cli._write_private(cli.Path(os.devnull), "{}")
