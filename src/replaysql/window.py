@@ -12,8 +12,13 @@ from .capture import Capture, Event, _mask, classify
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 _DEADLOCK = 1213  # the server has already rolled the transaction back
-# A statement that fails with one of these does not commit: it never got to run.
-_NOT_RUN = {1046, 1064, 1103, 1149, 1399}  # 1399: DDL inside XA
+# DDL that fails with one of these has already committed the open transaction, as measured on
+# MySQL 8.4. Others, such as 1286 (unknown engine) or 1115 (unknown charset), come before the
+# commit, and 1074 can be either, so an error that is not listed keeps the transaction open.
+_COMMITTED = frozenset(
+    (1007, 1008, 1049, 1050, 1051, 1060, 1061, 1067, 1068, 1072, 1091, 1146, 1304, 1305, 1360)
+    + (1396, 1410, 1701, 3730)
+)
 _BEGIN = re.compile(r"(begin|start transaction|xa (start|begin))\b", re.I)
 _END = re.compile(r"(commit|rollback(?! (work )?to\b)|xa (commit|rollback))\b", re.I)
 _CHAIN = re.compile(r"(?<!\bno )\bchain\b", re.I)
@@ -141,8 +146,8 @@ def _units(events: list[Event]) -> Iterator[tuple[int, bool, Event]]:
             continue
         if event.errno:
             # It changed nothing, but it still belongs to the transaction around it. DDL is
-            # different: the server commits before it runs, even when it then fails.
-            commits = event.errno not in _NOT_RUN and _IMPLICIT.match(text) is not None
+            # different: the server can commit before it runs, even when it then fails.
+            commits = event.errno in _COMMITTED and _IMPLICIT.match(text) is not None
             inside = opened is not None and not commits
             yield event.start_us if opened is None else opened, inside, event
             if commits:

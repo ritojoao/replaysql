@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+Changed:
+
+- MariaDB targets are refused, like TiDB and Vitess. They were never tested.
+- `compare` exits with 2 when only one side replayed writes, or when a statement never worked on the base. The second case is listed as `FAILED ON BASE ONLY`. Both could exit with 0.
+- `compare` rejects `--ratio`, `--min-ms` and `--min-count` values that make no sense, such as `nan`, which could hide new errors.
+
+Security:
+
+- Reports and result files could show part of a value from a statement written under `NO_BACKSLASH_ESCAPES`.
+
+Added:
+
+- `--source` can be repeated, once for each source server, and accepts `[address]:port`.
+- SIGTERM and SIGHUP keep what was measured, like Ctrl-C. All three stop the statements that still run on the target.
+- `replay` counts the new errors, and says why a replay is incomplete.
+- `check` prints what the capture lost, fails with `--allow-writes` on a target with `innodb_read_only`, and counts the statements that it cannot check.
+- `--statement-timeout` also limits the `EXPLAIN` statements of `check` and `replay`.
+- The report shows the schema of each statement. The settings that differ include the session collation, the query cache, and the redo log and isolation names of older servers.
+- `compare --json` has `failed_on_base`, `never_worked_on_base` and `timed_executions`.
+
+Fixed:
+
+- When only the target rolled back a transaction, for example after a deadlock, the rest of it ran in autocommit. It is now skipped and counted, and the replay is incomplete.
+- An unexpected error exits with 2. It exited with 1, which means a regression.
+- The result file is replaced only when the new one is complete. If it cannot be saved, a private copy goes to the temporary directory.
+- A missing password, a bad `--source`, an unreadable `--ssl-ca` and an unwritable `-o` are reported before the capture is read.
+- Prepared statements no longer fail with error 1461 when `max_prepared_stmt_count` is low.
+- `--from` and `--to`: a DDL that fails after its implicit commit ends the transaction, and `SET GLOBAL autocommit` no longer changes the session.
+- `check`: a missing table is a warning only when the replay creates it, also with `CREATE OR REPLACE` and `RENAME`.
+- `compare`: ProxySQL digests with the same shape are one finding, so each `id` is unique.
+- `compare`: a different row count of `WITH ... UPDATE` and `WITH ... DELETE` is reported.
+- Slow query log: after a `use` line that cannot be read, statements are skipped. They ran in the previous schema.
+- Slow query log: a log with no readable entry says so.
+- ProxySQL: an entry with a missing or wrong field is counted. It ended in a traceback.
+- ProxySQL: `SET timestamp = 0` goes back to the real clock, like `DEFAULT`.
+
 ## 0.3.0 (2026-12-23)
 
 Result files have a new format. Files written by 0.2 are refused, so run `replay` again on both servers.

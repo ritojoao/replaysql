@@ -157,7 +157,7 @@ def test_a_failed_ddl_ends_the_transaction(open_with):
     assert kept(texts, 30)[-2:] == ["update b", "commit"]
 
 
-@pytest.mark.parametrize("errno", [1046, 1064, 1103])
+@pytest.mark.parametrize("errno", [1046, 1064, 1074, 1103, 1115, 1273, 1286, 1399])
 def test_a_ddl_that_never_ran_does_not_commit(errno):
     texts = [
         "begin",

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from replaysql.capture import load, sets_clock, shape
+from replaysql.capture import comparable_result, load, sets_clock, shape
 
 GOOD = {"event": "COM_QUERY", "query": "select 1", "thread_id": 1, "starttime_timestamp_us": 1}
 
@@ -138,3 +138,17 @@ def test_timestamp_zero_goes_back_to_the_real_clock(sql):
 )
 def test_timestamp_values_that_are_not_zero_or_not_assignments(sql, expected):
     assert sets_clock(sql) is expected
+
+
+def test_a_write_that_starts_with_with_is_compared_by_row_count():
+    cte = "with x as (select 1 as i)"
+    assert not comparable_result(f"{cte} update a, x set a.k = 1 where a.i = x.i")
+    assert not comparable_result(f"{cte} delete a from a join x on a.i = x.i")
+    assert comparable_result(f"{cte} select i from x")
+
+
+def test_an_infinite_time_is_an_unreadable_entry(tmp_path):
+    path = tmp_path / "events"
+    entry = {"event": "COM_QUERY", "query": "select 1", "thread_id": 1}
+    path.write_text(json.dumps(entry)[:-1] + ', "starttime_timestamp_us": 1e999}\n')
+    assert load([path]).notes["unreadable entry"] == 1

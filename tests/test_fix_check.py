@@ -9,7 +9,7 @@ from replaysql import check as check_module
 from replaysql import replay as module
 from replaysql.capture import Capture, Event
 from replaysql.check import FAIL, OK, WARN, check
-from replaysql.replay import Target
+from replaysql.replay import Target, TargetRefused
 
 
 def made(statements, errnos=None):
@@ -33,8 +33,6 @@ def run(monkeypatch):
 
             def fetch(self, sql):
                 if sql.startswith("SELECT @@version"):
-                    if "MariaDB" in version and "super_read_only" in sql:
-                        raise DatabaseError(errno=1193)
                     row = [version, "x", "10", "0", server.get("read_only", "0"), "0"]
                     return [[*row, server.get("innodb", "0")]]
                 if sql == "SHOW GRANTS":
@@ -78,18 +76,9 @@ def test_innodb_read_only(run, innodb, writes, fails):
     assert levels(lines, "innodb_read_only") == [FAIL] * fails
 
 
-@pytest.mark.parametrize(
-    ("read_only", "grant", "level"),
-    [("0", "SELECT", None), ("1", "SUPER", FAIL), ("1", "READ_ONLY ADMIN", WARN)],
-)
-def test_mariadb(run, read_only, grant, level):
-    lines = run(
-        ["update a"], version="11.4.14-MariaDB", writes=True, read_only=read_only, grant=grant
-    )
-    assert (OK, "connected to 11.4.14-MariaDB (x)") in lines
-    assert levels(lines, "read-only, writes") + levels(lines, "read_only, but") == (
-        [level] if level else []
-    )
+def test_mariadb_is_refused(run):
+    with pytest.raises(TargetRefused, match="only MySQL"):
+        run(["update a"], version="11.4.14-MariaDB", writes=True)
 
 
 def test_statements_without_explain_are_not_counted_as_explained(run):
@@ -253,14 +242,6 @@ def test_a_rename_that_does_not_give_the_table(run, statement):
 def test_other_ways_to_write_a_create(run, create):
     lines = run(["select * from gone", create], {"select * from gone": GONE}, writes=True)
     assert levels(lines, "error 1146") == [WARN]
-
-
-@pytest.mark.parametrize(
-    ("version", "level"), [("10.6.18-MariaDB", WARN), ("10.11.8-MariaDB", FAIL)]
-)
-def test_super_on_mariadb_before_and_after_10_11(run, version, level):
-    lines = run(["update a"], version=version, writes=True, read_only="1", grant="SUPER")
-    assert levels(lines, "read-only, writes") + levels(lines, "read_only, but") == [level]
 
 
 @pytest.mark.parametrize("opens", [True, False])

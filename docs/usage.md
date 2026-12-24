@@ -46,6 +46,8 @@ Check that `log_output` includes `FILE` and that `min_examined_row_limit` is 0. 
 
 `long_query_time` changes only for new connections. Connections that are already open, such as those of a pool, keep the old value until they reconnect.
 
+Run `FLUSH SLOW LOGS` after you set the new file name, so that the capture starts with the banner of the server. A file without a banner goes on in the schema of the file before it, so give all files of one capture together.
+
 With a higher `long_query_time` the capture is partial: `BEGIN`, `COMMIT` and fast writes are missing. `inspect` prints the fastest statement so you can check this.
 
 ## Replay and compare
@@ -65,12 +67,16 @@ For a slow log, `replay` also needs the address of the server it came from:
 replaysql replay replay.log --source prod-db:3306 --host new --user replay -o new.json
 ```
 
+Repeat `--source` once for each source server, for example for a primary and its replicas.
+
 These options are also useful:
 
 - `--only-user app` keeps only the statements of one captured user. Use it to drop `root` or monitoring sessions, for example from a slow log. `inspect` and `check` take it too.
 - `--port` is the port of the target. The default is 3306.
 - `--label` is the name of the server in the report. The default is `host:port`.
 - `--unsigned-ints` reads negative integer parameters as unsigned values. See [safety and limits](safety-and-limits.md#limits).
+
+Use `--allow-writes` on every replay or on none. `compare` exits with 2 when only one side replayed writes.
 
 `--repeat` takes a second replay on a server equal to the base, with the same version and the same `--allow-writes`. It is used as the noise level: latency must be worse than both, and a result or row count that already differs between those two is not reported. An error seen in the repeat is reported only when it is 2 times as frequent on the new server (`--ratio`). Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it. On a busy machine, equal servers can still look 2 times slower on short statements, in the median too. Run nothing else on the machine, and replay again before you trust a result with no plan change.
 
@@ -80,7 +86,7 @@ Before each write, and before each read that uses `NOW()`, `CURDATE()` or a simi
 
 A statement is slower when its median, or its p95 with 20 executions or more, grows by 2 times and by 1 ms. It needs 5 executions that worked on both sides. With fewer, a slow statement is listed as `MAYBE SLOWER` and does not change the exit code. Change this with `--ratio`, `--min-ms` and `--min-count`.
 
-`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections, a connection was lost or you pressed Ctrl-C. `replay` does the same. `compare` also exits with 2 when every read and write failed on the base, because then nothing was tested. A statement that fails on both sides, with no error in the capture, is listed as `FAILED ON BOTH SIDES`. When none of its executions worked and there is no regression, `compare` exits with 2, because that statement was not tested. A changed plan alone is reported but is not a regression. A different row count, listed as `DIFFERENT ROW COUNT` for writes and for reads whose rows are not compared, is reported but does not change the exit code. In JSON it is `different_row_counts`.
+`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections, a connection was lost, you pressed Ctrl-C, or only the target rolled back a transaction and the rest of it was skipped. `replay` does the same. SIGTERM and SIGHUP act like Ctrl-C: what was measured is saved. `compare` also exits with 2 when every read and write failed on the base, because then nothing was tested. A statement that fails on both sides, with no error in the capture, is listed as `FAILED ON BOTH SIDES`. When none of its executions worked and there is no regression, `compare` exits with 2, because that statement was not tested. It does the same for a statement that never worked on the base, listed as `FAILED ON BASE ONLY`. A changed plan alone is reported but is not a regression. A different row count, listed as `DIFFERENT ROW COUNT` for writes and for reads whose rows are not compared, is reported but does not change the exit code. In JSON it is `different_row_counts`.
 
 In each group of the report, the statement that added the most total time comes first. The total counts only the executions that worked on both sides. The report also lists the server settings that differ between the two servers, from a fixed list of settings that can change results, plans or latency, and shows when the repeat server is not configured like the base.
 
@@ -94,7 +100,9 @@ Different results count as a regression only when both replays were read-only. W
 replaysql check events.* --host new --user replay --allow-writes
 ```
 
-It reports the server version, TLS, a read-only server, the connections that the capture needs against those that are free, and privileges that the replay user should not have. It also runs `EXPLAIN` on one sample of each statement, so a missing table or grant appears before the replay. A statement that passes here can still fail in the replay.
+It reports the server version, TLS, a read-only server, the connections that the capture needs against those that are free, and privileges that the replay user should not have. It also runs `EXPLAIN` on one sample of each statement, so a missing table or grant appears before the replay. A table or schema that is missing is only a warning when the replay itself creates it. Statements without `EXPLAIN`, such as `ALTER TABLE`, `TRUNCATE` and `SHOW`, are counted but not checked. A statement that passes here can still fail in the replay.
+
+`check` also prints what the capture lost, for example the events outside `--from` and `--to`, and fails when you use `--allow-writes` on a target with `innodb_read_only`, such as an Aurora reader.
 
 ### Replay a part of the capture
 
@@ -111,7 +119,7 @@ replaysql replay events.* --from 2026-09-21T14:00:00Z --to 2026-09-21T14:10:00Z 
 
 ### Stop slow statements
 
-`--statement-timeout 30` stops each statement that runs for more than 30 seconds, reads and writes, and counts it as the error `timeout`. Without it, one bad plan can hold a session for hours. It uses one more connection, which sends `KILL QUERY`. `compare` refuses results with different limits.
+`--statement-timeout 30` stops each statement that runs for more than 30 seconds, reads and writes, and counts it as the error `timeout`. Without it, one bad plan can hold a session for hours. It uses one more connection, which sends `KILL QUERY`. `compare` refuses results with different limits. The `EXPLAIN` statements of `check` and `replay` have the same limit.
 
 ### Verified TLS
 
@@ -121,4 +129,4 @@ The certificates that MySQL makes by itself do not pass this check.
 
 ### Use in CI
 
-`compare --json` prints the report as JSON, with the same exit code: 0 for no regression, 1 for a regression and 2 for an incomplete replay. `findings` holds everything in the report, so use the exit code or `verdict`, and filter on `regression`. Each finding has an `id` that stays the same between runs. `schema_version` changes when a field is removed or changes its meaning. The JSON holds table and column names, but not literal values.
+`compare --json` prints the report as JSON, with the same exit code: 0 for no regression, 1 for a regression and 2 for an incomplete replay. `findings` holds everything in the report, so use the exit code or `verdict`, and filter on `regression`. Each finding has an `id` that stays the same between runs. `schema_version` changes when a field is removed or changes its meaning. `median_ms`, `p95_ms` and `total_ms` mean nothing when `timed_executions` is 0. The JSON holds table and column names, but not literal values.

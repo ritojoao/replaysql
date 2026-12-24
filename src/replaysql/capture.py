@@ -150,7 +150,13 @@ def load(paths: Iterable[Path], username: str | None = None, unsigned: bool = Fa
             continue
         try:
             event = _event(entry, capture.notes, len(capture.events), unsigned)
-        except (AttributeError, KeyError, TypeError, ValueError):  # missing or wrong field
+        except (
+            AttributeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+        ):  # missing or wrong field
             capture.notes["unreadable entry"] += 1
             continue
         if event is not None:
@@ -422,6 +428,8 @@ def comparable_result(sql: str) -> bool:
     text = _mask(sql, ())[0]
     if not re.match(r"\(*\s*(select|with|table|values)\b", text, re.I) or _UNSTABLE.search(text):
         return False
+    if re.match(r"with\b", text, re.I) and classify(sql) != "read":
+        return False  # WITH ... UPDATE and WITH ... DELETE return no rows, only a count
     if _SYSTEM_SCHEMA.search(_mask(sql, ("name",))[0]):
         return False
     top, inner = _levels(text)

@@ -57,10 +57,6 @@ _POWERFUL = re.compile(
 )
 # read_only does not stop a user with one of these, super_read_only does.
 _WRITES_ANYWAY = re.compile(r"\b(ALL PRIVILEGES ON \*\.\*|SUPER|CONNECTION_ADMIN)")
-# MariaDB has its own privilege for that. Since 10.11, SUPER no longer includes it.
-_MARIADB_WRITES_ANYWAY = re.compile(r"\b(ALL PRIVILEGES ON \*\.\*|READ[_ ]ONLY ADMIN)")
-_OLD_MARIADB_WRITES_ANYWAY = re.compile(rf"{_MARIADB_WRITES_ANYWAY.pattern}|\bSUPER\b")
-_UNKNOWN_VARIABLE = 1193
 
 
 def check(
@@ -93,12 +89,11 @@ def check(
         out.append(_encryption(control, target))
         # A hint, not a proof: roles are not expanded.
         grants = " ".join(str(row[0]) for row in control.fetch("SHOW GRANTS"))
-        bypass = _bypass(about[0])
         if allow_writes and any(value != "0" for value in about[6:]):
             text = "the target is read-only (innodb_read_only, such as an Aurora reader)"
             out.append((FAIL, f"{text}, writes would fail"))
         elif allow_writes and about[4] != "0":
-            if about[5] != "0" or not bypass.search(grants):
+            if about[5] != "0" or not _WRITES_ANYWAY.search(grants):
                 out.append((FAIL, "the target is read-only, writes would fail"))
             else:
                 out.append((WARN, "the target is read_only, but this user can write to it"))
@@ -111,26 +106,12 @@ def check(
     return out + _statements(target, allow_writes, events, kinds, statement_timeout)
 
 
-def _bypass(version: str) -> re.Pattern[str]:
-    """The privileges that let a user write to a read_only server of this version."""
-    if "mariadb" not in version.lower():
-        return _WRITES_ANYWAY
-    number = re.match(r"(\d+)\.(\d+)", version)
-    old = number is not None and (int(number[1]), int(number[2])) < (10, 11)
-    return _OLD_MARIADB_WRITES_ANYWAY if old else _MARIADB_WRITES_ANYWAY
-
-
 def _about(control: Session) -> list[str]:
-    query = (
+    row: list[str] = control.fetch(
         "SELECT @@version, @@version_comment, @@max_connections, "
-        "@@session.max_user_connections, @@global.read_only, {}, @@global.innodb_read_only"
-    )
-    try:
-        row: list[str] = control.fetch(query.format("@@global.super_read_only"))[0]
-    except Error as error:
-        if error.errno != _UNKNOWN_VARIABLE:
-            raise
-        row = control.fetch(query.format("0"))[0]  # MariaDB has no super_read_only
+        "@@session.max_user_connections, @@global.read_only, @@global.super_read_only, "
+        "@@global.innodb_read_only"
+    )[0]
     return row
 
 
