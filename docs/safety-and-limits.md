@@ -16,6 +16,11 @@
 
 - Unsigned integers in prepared statements, ProxySQL only: ProxySQL logs them as signed, so 200 can arrive as `-56`. The log does not say which one it was. If your negative values are really unsigned, use `--unsigned-ints`, which applies to all of them. The report counts these values.
 - `FLOAT` and `DOUBLE` parameters, ProxySQL only: ProxySQL logs six decimals, so small digits can be lost. The report counts these too.
+- A prepared execution with a parameter type that is not supported, for example `BIT` or `GEOMETRY`, or logged without its parameters, is not replayed, also when it is a write inside a transaction. `inspect` and the report count it. ProxySQL only.
+- `LOAD DATA` and `LOAD XML` are never replayed, also with `--allow-writes`. They are counted as `skipped: administrative`. The rows that they loaded are missing on the target, so later reads and writes can differ from the capture.
+- Row contents are compared only for `SELECT`, `WITH`, `TABLE` and `VALUES`, so not for writes, `SHOW` or `EXPLAIN`. They are also not compared when the statement uses a random or UUID function, a user or connection function, `VERSION()`, `SYSDATE()`, `SLEEP()`, `BENCHMARK()`, a lock function such as `GET_LOCK()`, `ROW_COUNT()`, `FOUND_ROWS()`, `LAST_INSERT_ID()`, a variable (`@`), a system schema, or `LIMIT` without `ORDER BY` at the same level. Row counts are still compared.
+- Plans are read after the replay, with `EXPLAIN` on one new connection. The session variables, optimizer settings and temporary tables of the captured session are not in effect, and with `--allow-writes` the data already holds the replayed writes. A plan can differ from the one that ran. A statement on a temporary table counts as `EXPLAIN failed`.
+- After Ctrl-C, a statement that does not finish within 2 seconds can keep running on the target and hold its locks. With `--allow-writes` it can still change data. Check `SHOW PROCESSLIST` before you restore the backup or start another replay.
 - Transactions that were open when the capture began are replayed without their first statements.
 - Order is kept inside each session. Between sessions only the timing is kept, so lock conflicts can differ from run to run.
 - A slow server delays the later statements of the same session.
