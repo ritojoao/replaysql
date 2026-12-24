@@ -34,6 +34,9 @@ class Finding:
     new_errors: dict[int, int] = field(default_factory=dict)
     both_failed: dict[int, int] = field(default_factory=dict)  # base errno, not in the capture
     never_ran: bool = False  # no execution worked on either side, and the capture shows no reason
+    base_failed: dict[int, int] = field(default_factory=dict)  # worked on new, not in the capture
+    never_on_base: bool = False  # no execution worked on base, so nothing was compared
+    timed: int = 0  # executions that worked on both sides, behind the latency numbers
     plans: tuple[list[Any], list[Any]] | None = None
 
     @property
@@ -72,6 +75,17 @@ def _access(plan: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     return [tuple(step[name] for name in ("table", "type", "key", "key_len")) for step in plan]
 
 
+def _merged(side: dict[str, Any], keys: list[str]) -> dict[str, Any] | None:
+    found = [side["digests"][key] for key in keys if key in side["digests"]]
+    if not found:
+        return None
+    return {
+        **found[0],
+        "events": {i: event for group in found for i, event in group["events"].items()},
+        "plans": {i: plan for group in found for i, plan in group["plans"].items()},
+    }
+
+
 def compare(
     base: dict[str, Any],
     new: dict[str, Any],
@@ -87,10 +101,15 @@ def compare(
     noise, so a statement must be slower than both, its rows must agree between them, and an
     error seen in the repeat is new only when it is `ratio` times as frequent.
     """
+    # ProxySQL can give two digests to one shape, and a finding has one id for each shape.
+    groups: dict[tuple[str, str], list[str]] = {}
+    for key, group in base["digests"].items():
+        groups.setdefault((key.partition("|")[0], group["sql"]), []).append(key)
     findings = []
-    for key, old in base["digests"].items():
-        current = new["digests"].get(key)
-        if current is None:
+    for keys in groups.values():
+        key = keys[0]
+        old, current = _merged(base, keys), _merged(new, keys)
+        if old is None or current is None:
             continue
         shared = [i for i in old["events"] if i in current["events"]]
         if not shared:
@@ -110,9 +129,11 @@ def compare(
             base_total=sum(times_a) / 1e3,
             new_total=sum(times_b) / 1e3,
             few=len(ok) < min_count,
+            timed=len(ok),
             static=not (base["allow_writes"] or new["allow_writes"]),
         )
-        again = repeat["digests"].get(key, {}).get("events", {}) if repeat else {}
+        repeated = _merged(repeat, keys) if repeat else None
+        again = repeated["events"] if repeated else {}
         times_r = [again[i][0] for i in shared if i in again and not again[i][1]]
         slow_ms = max(finding.base_ms, _at(times_r, 0.5) if times_r else 0)
         slow_p95 = max(finding.base_p95, _at(times_r, 0.95) if times_r else 0)
@@ -136,12 +157,20 @@ def compare(
         noise = Counter(
             again[i][1] for i in shared if i in again and again[i][1] != old["events"][i][1]
         )
-        finding.new_errors = {n: c for n, c in errors.items() if c > noise[n] * ratio}
+        finding.new_errors = {
+            n: c for n, c in errors.items() if c > noise[n] and c >= noise[n] * ratio
+        }
         finding.both_failed = dict(Counter(a[1] for a, b in pairs if a[1] and b[1] and not a[4]))
         finding.never_ran = (
             old["kind"] != "session"
             and bool(finding.both_failed)
             and all(a[1] and b[1] for a, b in pairs)
+        )
+        finding.base_failed = dict(
+            Counter(a[1] for a, b in pairs if a[1] and not b[1] and not a[4])
+        )
+        finding.never_on_base = (
+            old["kind"] != "session" and bool(finding.base_failed) and all(a[1] for a, _ in pairs)
         )
         for i, plan in old["plans"].items():
             other = current["plans"].get(i)
@@ -169,6 +198,8 @@ def verdict(sides: list[dict[str, Any]], findings: list[Finding]) -> Verdict:
         return Verdict("regression", 1)
     if never := sum(finding.never_ran for finding in findings):
         return Verdict("not_all_tested", 2, f"{never} statements never worked on either side")
+    if never := sum(finding.never_on_base for finding in findings):
+        return Verdict("not_all_tested", 2, f"{never} statements never worked on base")
     return Verdict("no_regression", 0)
 
 
@@ -222,6 +253,9 @@ def _as_data(f: Finding) -> dict[str, Any]:
         "new_errors": {_error(n): count for n, count in f.new_errors.items()},
         "failed_on_both": {_error(n): count for n, count in f.both_failed.items()},
         "never_worked": f.never_ran,
+        "failed_on_base": {_error(n): count for n, count in f.base_failed.items()},
+        "never_worked_on_base": f.never_on_base,
+        "timed_executions": f.timed,
         "plans": {"base": f.plans[0], "new": f.plans[1]} if f.plans else None,
     }
 
@@ -272,6 +306,12 @@ def render(
                 if base["notes"].get(UNKNOWN_ERRORS)
                 else ""
             ),
+            *(warnings or [""]),
+        ]
+    if only_base := sum(sum(f.base_failed.values()) for f in findings):
+        warnings = [
+            f"> **{only_base} executions failed only on {base['label']}** and the capture shows "
+            "no error for them, so they were not compared. They are listed below.",
             *(warnings or [""]),
         ]
     out += warnings
@@ -374,6 +414,7 @@ def _tags(f: Finding) -> list[str]:
             ("DIFFERENT RESULT", f.result_diff),
             ("NEW ERROR", f.new_errors),
             ("FAILED ON BOTH SIDES", f.both_failed),
+            ("FAILED ON BASE ONLY", f.base_failed),
             ("PLAN CHANGED", f.plans),
             ("DIFFERENT ROW COUNT", f.rows_diff),
         )
@@ -383,11 +424,16 @@ def _tags(f: Finding) -> list[str]:
 
 def _section(f: Finding) -> list[str]:
     sql = f.sql if len(f.sql) <= 300 else f.sql[:300] + " ..."
-    out = [f"## {', '.join(_tags(f))}", "", "```sql", sql, "```", ""]
+    out = [f"## {', '.join(_tags(f))}", ""]
+    if schema := f.key.partition("|")[0]:
+        out += [f"Schema: {schema}", ""]
+    out += ["```sql", sql, "```", ""]
     out.append(
         f"{f.count} executions. Median {f.base_ms:.2f} ms to {f.new_ms:.2f} ms ({f.ratio:.1f}x). "
         f"p95 {f.base_p95:.2f} ms to {f.new_p95:.2f} ms. "
         f"Total {_total(f.base_total)} to {_total(f.new_total)}."
+        if f.timed
+        else f"{f.count} executions. None worked on both sides, so there is no latency."
     )
     if f.result_diff:
         out.append(
@@ -402,6 +448,9 @@ def _section(f: Finding) -> list[str]:
     if f.both_failed:
         errors = ", ".join(f"{_error(n)} ({count}x)" for n, count in f.both_failed.items())
         out.append(f"Failed on both sides, errors on base: {errors}.")
+    if f.base_failed:
+        errors = ", ".join(f"{_error(n)} ({count}x)" for n, count in f.base_failed.items())
+        out.append(f"Failed only on base: {errors}.")
     if f.plans:
         out += [
             "",

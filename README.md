@@ -98,8 +98,8 @@ replaysql also reads ProxySQL logs, which keep prepared statement parameters. It
 ## Development
 
 ```bash
-uv sync
-uv run ruff check . && uv run mypy && uv run pytest
+uv sync --locked
+uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest -q
 bash scripts/test-docker.sh
 bash scripts/test-slowlog.sh
 bash scripts/test-fleet.sh

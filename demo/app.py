@@ -3,7 +3,7 @@
 import hashlib
 import os
 import sys
-import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from mysql.connector.connection import MySQLConnection
 
@@ -29,8 +29,5 @@ def client(k):
     conn.close()
 
 
-threads = [threading.Thread(target=client, args=(k,)) for k in range(2)]
-for thread in threads:
-    thread.start()
-for thread in threads:
-    thread.join()
+with ThreadPoolExecutor(max_workers=2) as pool:
+    list(pool.map(client, range(2)))  # raises what a client raised, so the exit code shows it

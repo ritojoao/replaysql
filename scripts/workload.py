@@ -5,8 +5,8 @@ import hashlib
 import os
 import random
 import sys
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 from mysql.connector.connection import MySQLConnection
@@ -85,8 +85,5 @@ def types():
 
 
 types()
-threads = [threading.Thread(target=client, args=(k,)) for k in range(8)]
-for thread in threads:
-    thread.start()
-for thread in threads:
-    thread.join()
+with ThreadPoolExecutor(max_workers=8) as pool:
+    list(pool.map(client, range(8)))  # raises what a client raised, so the exit code shows it
