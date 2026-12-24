@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .capture import Capture, Event, open_log, shape
+from .window import _units
 
 _TIME = re.compile(r"# Time: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6})(Z|[+-]\d\d:\d\d)\n")
 _USER = re.compile(r"# User@Host: .*?\[(.*?)\] @ (.*?) \[(.*?)\]  Id: +(\d+)\n")
@@ -27,6 +28,7 @@ _RESET = {"Reset Connection", "Change user"}
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 _PARTIAL_US = 1000
 _SYNTAX_ERROR = "1064"
+_CARRIED = "\0"  # the schema is the one at the end of the file before
 _QUOTES = ("", "'", '"', "`", "/*")
 _Header = tuple[re.Match[str], re.Match[str], re.Match[str]]
 UNKNOWN_ERRORS = "original error unknown, log_slow_extra was off"
@@ -43,6 +45,7 @@ class _Entry:
     errno: int | None
     schema: str | None  # None when it cannot be known
     body: str
+    banner: bool  # a server start banner is before it
 
 
 def is_slow_log(path: Path) -> bool | None:
@@ -73,12 +76,23 @@ def load_slow_log(paths: Iterable[Path], username: str | None = None) -> Capture
     notes = capture.notes
     chunks = [list(_chunks(path, notes)) for path in paths]
     readings = _readings([chunk for own in chunks for chunk in own])
-    files = [list(_entries(own, readings, notes)) for own in chunks]
+    files = [(_first_end(own), *_entries(own, readings, notes)) for own in chunks]
     # Rotated files share connections, so they have to be read in the order they were written.
-    files.sort(key=lambda entries: entries[0].end_us if entries else 0)
+    files.sort(key=lambda file: file[1][0].end_us if file[1] else file[0])
+    # A file without a banner goes on from the file before it, and so does its schema.
+    schema: str | None = _CARRIED
+    for _, entries, last_schema in files:
+        for entry in entries:
+            if entry.schema == _CARRIED:
+                entry.schema = schema
+        if last_schema != _CARRIED:
+            schema = last_schema
     ended: Counter[str] = Counter()
     busy_until: dict[str, int] = {}
-    for entry in (entry for entries in files for entry in entries):
+    banners = 0
+    banners_before: list[int] = []  # for each event
+    for entry in (entry for _, entries, _ in files for entry in entries):
+        banners += entry.banner
         thread = f"{entry.user}@{entry.client}#{entry.thread}"
         session = f"{thread}.{ended[thread]}"
         # The log holds the end of each statement. Its own Start field follows SET TIMESTAMP.
@@ -107,13 +121,16 @@ def load_slow_log(paths: Iterable[Path], username: str | None = None) -> Capture
             continue
         if entry.errno is None:
             notes[UNKNOWN_ERRORS] += 1
+        if entry.schema == _CARRIED and not admin:
+            notes["no banner and no 'use' yet, replayed without a default database"] += 1
+        banners_before.append(banners)
         capture.events.append(
             Event(
                 id=len(capture.events),
                 session=session,
                 start_us=start,
                 duration_us=entry.duration_us,
-                schema=entry.schema or "",
+                schema="" if entry.schema == _CARRIED else entry.schema or "",
                 digest=shape(sql),
                 sql=sql,
                 prepared=False,  # the server logs prepared statements with their values in place
@@ -122,10 +139,37 @@ def load_slow_log(paths: Iterable[Path], username: str | None = None) -> Capture
                 rows=None if admin else entry.rows,
             )
         )
+    if notes["unreadable entry"] and not any(entries for _, entries, _ in files):
+        raise ValueError(
+            f"no entry could be read ({notes['unreadable entry']} unreadable). "
+            "Only the slow log file format of MySQL 8.0 and 8.4 is tested"
+        )
+    if spanning := _spanning(capture, banners_before):
+        notes[
+            "transaction spans a server start banner: after a crash, the replay can commit "
+            "what the server rolled back"
+        ] = spanning
     if capture.events and min(e.duration_us for e in capture.events) >= _PARTIAL_US:
         notes["log looks partial: no statement under 1 ms, check long_query_time"] = 1
     capture.events.sort(key=lambda event: event.start_us)
     return capture
+
+
+def _spanning(capture: Capture, banners_before: list[int]) -> int:
+    """Count the transactions with a server start banner inside.
+
+    The server writes it after a restart, and also after FLUSH SLOW LOGS or a rotation.
+    """
+    count = 0
+    for own in capture.sessions().values():
+        seen: dict[int, set[int]] = {}
+        transactions = set()
+        for started, in_transaction, event in _units(own):
+            seen.setdefault(started, set()).add(banners_before[event.id])
+            if in_transaction:
+                transactions.add(started)
+        count += sum(len(seen[started]) > 1 for started in transactions)
+    return count
 
 
 @dataclass
@@ -151,6 +195,12 @@ class _Chunk:
             del self.lines[0]
         self.stamped = bool(self.lines and _STAMP.fullmatch(self.lines[0]))
         self.body = "".join(self.lines[self.stamped :])
+
+    @property
+    def lost_use(self) -> bool:
+        """Whether it may hold a change of schema that could not be read."""
+        unread = self.use is None and not self.restart
+        return unread and any(_USE.fullmatch(line) for line in self.lines)
 
     @property
     def complete(self) -> bool:
@@ -234,31 +284,43 @@ def _readings(chunks: list[_Chunk]) -> list[_Reading]:
 
 def _entries(
     chunks: list[_Chunk], readings: list[_Reading], notes: Counter[str]
-) -> Iterator[_Entry]:
-    """Read one file. The schema is written only when it changes, for the file as a whole."""
-    schema: str | None = ""
+) -> tuple[list[_Entry], str | None]:
+    """Read one file, and return the schema at its end too.
+
+    The schema is written only when it changes, for the file as a whole.
+    """
+    entries: list[_Entry] = []
+    schema: str | None = _CARRIED
+    banner = False
     for first, last in _groups(chunks, readings):
         chunk = chunks[first]
+        banner = banner or any(item.restart for item in chunks[first : last + 1])
         if chunk.restart:
             schema = ""
         if chunk.use is not None:
             schema = chunk.use
         if last > first or any(chunk.after(s, *r) for r in readings for s in chunk.start):
             hidden = chunks[first : last + 1]
-            notes["skipped: cannot tell where the statement ends"] += sum(
-                item.header is not None for item in hidden
-            )
-            if any(item.use is not None or item.restart for item in hidden[1:]):
+            if lost := sum(item.header is not None for item in hidden):
+                notes["skipped: cannot tell where the statement ends"] += lost
+            changed = any(item.use is not None or item.restart for item in hidden[1:])
+            if changed or any(item.lost_use for item in hidden):
                 schema = None  # the change may be only text in a statement
-        elif chunk.header is None:
             continue
-        elif not chunk.stamped:
+        if chunk.header and chunk.stamped and chunk.complete:
+            entries.append(_entry(chunk.header, schema, chunk.body, banner))
+            banner = False
+            continue
+        if chunk.lost_use:
+            schema = None
+        if chunk.header is None:
+            continue
+        if not chunk.stamped:
             notes["unreadable entry"] += 1
-        elif not chunk.complete:
+        else:
             # Never run a cut statement: it may have lost its WHERE.
             notes["unfinished statement"] += 1
-        else:
-            yield _entry(chunk.header, schema, chunk.body)
+    return entries, schema
 
 
 def _chunks(path: Path, notes: Counter[str]) -> Iterator[_Chunk]:
@@ -356,13 +418,20 @@ def _groups(chunks: list[_Chunk], readings: list[_Reading]) -> Iterator[tuple[in
         first = last + 1
 
 
-def _entry(header: _Header, schema: str | None, body: str) -> _Entry:
-    time, user, cost = header
+def _end_us(time: re.Match[str]) -> int:
     zone = "+00:00" if time[2] == "Z" else time[2]
-    end = dt.datetime.fromisoformat(time[1] + zone)
+    return (dt.datetime.fromisoformat(time[1] + zone) - _EPOCH) // dt.timedelta(microseconds=1)
+
+
+def _first_end(chunks: list[_Chunk]) -> int:
+    return next((_end_us(chunk.header[0]) for chunk in chunks if chunk.header), 0)
+
+
+def _entry(header: _Header, schema: str | None, body: str, banner: bool) -> _Entry:
+    time, user, cost = header
     errno = _ERRNO.search(cost[0])
     return _Entry(
-        end_us=(end - _EPOCH) // dt.timedelta(microseconds=1),
+        end_us=_end_us(time),
         duration_us=int(cost[1]) * 1_000_000 + int(cost[2]),
         user=user[1],
         client=user[2] or user[3],
@@ -371,4 +440,5 @@ def _entry(header: _Header, schema: str | None, body: str) -> _Entry:
         errno=int(errno[1]) if errno else None,
         schema=schema,
         body=body,
+        banner=banner,
     )
