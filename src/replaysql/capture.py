@@ -143,14 +143,14 @@ def load(paths: Iterable[Path], username: str | None = None, unsigned: bool = Fa
                 capture.notes[f"ignored event {kind}"] += 1
             continue
         # Before the user filter: a server is a source no matter which user was captured on it.
-        if entry.get("server"):
+        if isinstance(entry.get("server"), str) and entry["server"]:
             capture.servers.add(entry["server"])
         if username is not None and entry.get("username") != username:
             capture.notes["other user"] += 1
             continue
         try:
             event = _event(entry, capture.notes, len(capture.events), unsigned)
-        except (KeyError, TypeError, ValueError):  # a field is missing or has the wrong form
+        except (AttributeError, KeyError, TypeError, ValueError):  # missing or wrong field
             capture.notes["unreadable entry"] += 1
             continue
         if event is not None:
@@ -160,6 +160,8 @@ def load(paths: Iterable[Path], username: str | None = None, unsigned: bool = Fa
 
 
 def _event(entry: dict[str, Any], notes: Counter[str], number: int, unsigned: bool) -> Event | None:
+    if not isinstance(entry["query"], str):
+        raise TypeError("query is not text")
     prepared = entry["event"] == "COM_STMT_EXECUTE"
     params: list[Param] = []
     if prepared:
@@ -298,14 +300,19 @@ def _mask_both(sql: str, keep: tuple[str, ...]) -> str:
     return re.sub(r"\s+", " ", "".join([*parts, sql[done:]])).strip()
 
 
+def _impossible(sql: str, backslash: bool) -> bool:
+    """A backslash left in the code (other than \\N) is a syntax error, so this reading is wrong."""
+    return re.search(r"\\(?!N\b)", _mask(sql, (), backslash=backslash)[0]) is not None
+
+
 def shape(sql: str) -> str:
     """The statement without its values, safe to print in a report."""
     keep = ("name", "hint", "run", "end")
     text, closed = _mask(sql, keep)
     if "\\" in sql:  # maybe written under NO_BACKSLASH_ESCAPES
         other, other_closed = _mask(sql, keep, backslash=False)
-        if other_closed:
-            text = _mask_both(sql, keep) if closed else other
+        if other_closed and not _impossible(sql, False):
+            text = _mask_both(sql, keep) if closed and not _impossible(sql, True) else other
     text = re.sub(r"\((\s*\?\s*,)+\s*\?\s*\)", "(?, ...)", text)
     text = re.sub(r"(\(\?(?:, \.\.\.)?\))(\s*,\s*\(\?(?:, \.\.\.)?\))+", r"\1, ...", text)
     return text.encode("utf-8", "replace").decode()

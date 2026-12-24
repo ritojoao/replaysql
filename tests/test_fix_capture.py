@@ -38,12 +38,26 @@ def test_negative_integer_note_says_how_it_was_read(tmp_path, unsigned, note):
         GOOD | {"starttime_timestamp_us": "soon"},
         GOOD | {"event": "COM_STMT_EXECUTE", "parameters": [{"value": "1"}]},
         GOOD | {"event": "COM_STMT_EXECUTE", "parameters": [{"type": "LONG"}]},
+        GOOD
+        | {
+            "event": "COM_STMT_EXECUTE",
+            "query": "select ?",
+            "parameters": [{"type": "VARCHAR", "value": 5}],
+        },
+        GOOD | {"digest": 5},
+        GOOD | {"query": 5, "digest": "0xABC"},
     ],
 )
 def test_entry_with_a_missing_or_bad_field_is_counted(tmp_path, bad):
     capture = load([write_log(tmp_path, GOOD, bad)])
     assert [event.sql for event in capture.events] == ["select 1"]
     assert capture.notes == {"unreadable entry": 1}
+
+
+def test_server_that_is_not_text_is_not_a_source(tmp_path):
+    capture = load([write_log(tmp_path, GOOD | {"server": {"host": "a"}})])
+    assert len(capture.events) == 1
+    assert capture.servers == set()
 
 
 @pytest.mark.parametrize("line", [[1], "text", 3, None])
@@ -69,9 +83,27 @@ def test_shape_hides_values_when_both_backslash_readings_close(sql):
     assert "hunter2" not in text and "old" not in text
 
 
-def test_shape_hides_values_but_keeps_the_table_when_the_readings_differ():
+def test_shape_hides_values_but_keeps_the_table_when_one_reading_is_impossible():
     sql = r"select 'O\'Brien', 'D\'Arcy' from people"
-    assert shape(sql) == "select ? from people"
+    assert shape(sql) == "select ?, ? from people"
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        (
+            r"select 'it\'s', salary from emp where n='don\'t' and id=1",
+            "select ?, salary from emp where n=? and id=?",
+        ),
+        (
+            r"select 'it\'s', ssn from customers where n='don\'t' and id=1",
+            "select ?, ssn from customers where n=? and id=?",
+        ),
+        (r"delete from a where x='rock\'n\'roll'", "delete from a where x=?"),
+    ],
+)
+def test_shape_keeps_names_when_a_backslash_would_be_left_in_the_code(sql, expected):
+    assert shape(sql) == expected
 
 
 def test_shape_is_unchanged_when_the_readings_agree():
