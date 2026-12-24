@@ -134,6 +134,9 @@ def load(paths: Iterable[Path], username: str | None = None, unsigned: bool = Fa
         except json.JSONDecodeError:
             capture.notes["unreadable line"] += 1
             continue
+        if not isinstance(entry, dict):
+            capture.notes["unreadable line"] += 1
+            continue
         kind = entry.get("event")
         if kind not in ("COM_QUERY", "COM_STMT_EXECUTE"):
             if kind != "COM_STMT_PREPARE":
@@ -145,7 +148,11 @@ def load(paths: Iterable[Path], username: str | None = None, unsigned: bool = Fa
         if username is not None and entry.get("username") != username:
             capture.notes["other user"] += 1
             continue
-        event = _event(entry, capture.notes, len(capture.events), unsigned)
+        try:
+            event = _event(entry, capture.notes, len(capture.events), unsigned)
+        except (KeyError, TypeError, ValueError):  # a field is missing or has the wrong form
+            capture.notes["unreadable entry"] += 1
+            continue
         if event is not None:
             capture.events.append(event)
     capture.events.sort(key=lambda event: event.start_us)
@@ -167,7 +174,11 @@ def _event(entry: dict[str, Any], notes: Counter[str], number: int, unsigned: bo
                 notes[f"unsupported parameter {item['type']}"] += 1
                 return None
             if item["type"] in _INTEGER and str(item["value"]).startswith("-"):
-                notes["negative integer, maybe a wrapped unsigned value"] += 1
+                notes[
+                    "negative integer read as unsigned (--unsigned-ints)"
+                    if unsigned
+                    else "negative integer, maybe a wrapped unsigned value"
+                ] += 1
             if _is_lossy(item["type"], item["value"]):
                 notes["possibly rounded floating point parameter"] += 1
     texts = [entry["query"]] + [
@@ -262,13 +273,39 @@ def _mask(
     return re.sub(r"\s+", " ", text).strip(), closed
 
 
+def _mask_both(sql: str, keep: tuple[str, ...]) -> str:
+    """Hide what either reading of a backslash hides, so no value shows under the wrong one."""
+    found = []
+    for backslash in (True, False):
+        for match in _tokens(backslash, True, "/*!" in sql).finditer(sql):
+            kind = match.lastgroup or ""
+            if kind == "hint":
+                found.append((*match.span(), f"/*+{_mask(match[0][3:-2], keep)[0]}*/"))
+            elif kind not in keep:
+                found.append((*match.span(), "?" if kind in ("name", "double", "value") else " "))
+    merged: list[tuple[int, int, str]] = []
+    for start, end, mark in sorted(found):
+        if merged and start < merged[-1][1]:
+            first, last, other = merged[-1]
+            merged[-1] = (first, max(last, end), mark if mark == other else "?")
+        else:
+            merged.append((start, end, mark))
+    parts = []
+    done = 0
+    for start, end, mark in merged:
+        parts += [sql[done:start], mark]
+        done = end
+    return re.sub(r"\s+", " ", "".join([*parts, sql[done:]])).strip()
+
+
 def shape(sql: str) -> str:
     """The statement without its values, safe to print in a report."""
     keep = ("name", "hint", "run", "end")
     text, closed = _mask(sql, keep)
-    if not closed and "\\" in sql:  # maybe written under NO_BACKSLASH_ESCAPES
-        other, closed = _mask(sql, keep, backslash=False)
-        text = other if closed else text
+    if "\\" in sql:  # maybe written under NO_BACKSLASH_ESCAPES
+        other, other_closed = _mask(sql, keep, backslash=False)
+        if other_closed:
+            text = _mask_both(sql, keep) if closed else other
     text = re.sub(r"\((\s*\?\s*,)+\s*\?\s*\)", "(?, ...)", text)
     text = re.sub(r"(\(\?(?:, \.\.\.)?\))(\s*,\s*\(\?(?:, \.\.\.)?\))+", r"\1, ...", text)
     return text.encode("utf-8", "replace").decode()
@@ -346,7 +383,11 @@ _CLOCK = re.compile(
 )
 # What the statement before left behind, and a SET in between would clear.
 _LEFTOVER = re.compile(r"\brow_count ?\(|\b(warning|error)_count\b", re.I)
-_OWN_CLOCK = re.compile(r"(?:(?<![\w@])|@@)timestamp ?:?= ?(default\b)?", re.I)
+# DEFAULT and zero both go back to the real clock.
+_OWN_CLOCK = re.compile(
+    r"(?:(?<![\w@])|@@)timestamp ?:?= ?(default\b|0+(?:\.0*)?(?= ?(?:[,;]|$)))?", re.I
+)
+_STRING = re.compile(r"'(?:\\.|''|[^'\\])*'")
 _SYSTEM_SCHEMA = re.compile(r"\b(information_schema|performance_schema|mysql|sys)`? ?\.", re.I)
 
 
@@ -362,7 +403,8 @@ def needs_previous(sql: str) -> bool:
 
 def sets_clock(sql: str) -> bool | None:
     """True when the client sets its own time, False when it goes back to the real one."""
-    text = _mask(sql, ())[0]
+    # Numbers have to stay visible, and text in a string is not an assignment.
+    text = _STRING.sub("?", _mask(sql, ("value",))[0])
     if not re.match(r"set\b", text, re.I) or not (found := _OWN_CLOCK.findall(text)):
         return None
     return not found[-1]
