@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import os
 import stat
 import sys
+import tempfile
+import traceback
 from pathlib import Path
+from typing import Any
 
 from mysql.connector.errors import Error
 
@@ -21,6 +25,11 @@ from .slowlog import is_slow_log, load_slow_log
 from .window import cut, parse_time, peak_sessions, show_time
 
 PASSWORD = "REPLAYSQL_PASSWORD"
+# What compare reads from a result file.
+RESULT_KEYS = frozenset(
+    "format capture label version allow_writes clock window statement_timeout settings "
+    "session_failures expected executed client_late_ms status notes digests".split()
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -63,7 +72,10 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--source",
             metavar="HOST:PORT",
-            help="server the log came from, never replayed on; required for a slow log",
+            action="append",
+            default=[],
+            help="server the log came from, never replayed on; required for a slow log; "
+            "repeat for each server",
         )
         command.add_argument("--allow-writes", action="store_true", help="also replay writes")
         command.add_argument(
@@ -86,17 +98,42 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument("base", type=Path)
     report.add_argument("new", type=Path)
     report.add_argument("--repeat", type=Path, help="second replay on a server equal to base")
-    report.add_argument("--min-count", type=int, default=5, help="executions needed (5)")
-    report.add_argument("--ratio", type=float, default=2.0, help="slower by this factor (2)")
-    report.add_argument("--min-ms", type=float, default=1.0, help="and by this many ms (1)")
+    report.add_argument("--min-count", type=_count, default=5, help="executions needed (5)")
+    report.add_argument("--ratio", type=_factor, default=2.0, help="slower by this factor (2)")
+    report.add_argument("--min-ms", type=_millis, default=1.0, help="and by this many ms (1)")
     report.add_argument("--json", action="store_true", help="print the report as JSON")
     return parser
 
 
+def _number(text: str, wanted: str, zero: bool = False) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and (value > 0 or (zero and value == 0))):
+        raise argparse.ArgumentTypeError(f"{text!r} is not {wanted}")
+    return value
+
+
 def _seconds(text: str) -> float:
-    value = float(text)
-    if not (value > 0 and math.isfinite(value)):
-        raise ValueError
+    return _number(text, "a positive number of seconds, such as 30 or 0.5")
+
+
+def _factor(text: str) -> float:
+    return _number(text, "a positive number, such as 2 or 1.5")
+
+
+def _millis(text: str) -> float:
+    return _number(text, "a number of milliseconds, 0 or more", zero=True)
+
+
+def _count(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number, 1 or more")
     return value
 
 
@@ -125,6 +162,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "compare":
             return _compare(args)
+        sources: list[str] = []
+        if args.command != "inspect":
+            # Before the load, because a large capture takes long to read.
+            if PASSWORD not in os.environ:
+                raise ValueError(f"set {PASSWORD}")
+            sources = [_source(text) for text in args.source]
+            if args.ssl_ca is not None:
+                with open(args.ssl_ca, "rb"):
+                    pass
+            if args.command == "replay":
+                _check_output(args.output)
         capture = _load(args)
         if args.command == "inspect":
             kinds: dict[str, int] = {}
@@ -142,18 +190,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"most sessions at once: {peak_sessions(capture.events)}")
             print(f"notes: {dict(capture.notes)}")
             return 0
-        if PASSWORD not in os.environ:
-            raise ValueError(f"set {PASSWORD}")
-        if args.source:
-            host, _, port = args.source.rpartition(":")
-            if not host or not port.isdigit():
-                raise ValueError("--source must be host:port")
-            if not addresses(host):
-                raise ValueError(f"cannot resolve --source {host}, give its IP address")
-            capture.servers.add(args.source)
-        if args.ssl_ca is not None:
-            with open(args.ssl_ca, "rb"):
-                pass
+        capture.servers.update(sources)
         target = Target(args.host, args.port, args.user, os.environ[PASSWORD], args.ssl_ca)
         if args.command == "check":
             lines = check(
@@ -165,7 +202,6 @@ def main(argv: list[str] | None = None) -> int:
             for level, text in lines:
                 print(f"{level:5} {text}")
             return 2 if any(level == FAIL for level, _ in lines) else 0
-        _check_output(args.output)
         label = args.label or f"{args.host}:{args.port}"
         result = replay(
             capture,
@@ -175,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
             server_clock=args.server_clock,
             statement_timeout=args.statement_timeout,
         )
-        _write_private(args.output, json.dumps(result))
+        _save(args.output, json.dumps(result))
         done = sum(len(group["events"]) for group in result["digests"].values())
         print(f"{done} events on {result['version']}, notes: {result['notes']}")
         if is_incomplete(result):
@@ -188,6 +224,22 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, TargetRefused, Error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    except Exception:
+        # Python would exit with 1, which means a regression.
+        traceback.print_exc()
+        return 2
+
+
+def _source(text: str) -> str:
+    """One --source as host:port, without the brackets of an IPv6 address."""
+    host, _, port = text.rpartition(":")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not host or not port.isdigit():
+        raise ValueError("--source must be host:port")
+    if not addresses(host):
+        raise ValueError(f"cannot resolve --source {host}, give its IP address")
+    return f"{host}:{port}"
 
 
 def _check_output(path: Path) -> None:
@@ -196,11 +248,42 @@ def _check_output(path: Path) -> None:
     with path.open("a"):
         pass
     if not existed:
-        path.unlink()
+        path.resolve().unlink()  # the file made here, not a link to it
+
+
+def _save(path: Path, text: str) -> None:
+    """Write the result. If that fails, keep a copy so that the measurements are not lost."""
+    try:
+        _write_private(path, text)
+    except OSError:
+        copy = None
+        try:
+            handle, copy = tempfile.mkstemp(prefix="replaysql-", suffix=".json")
+            with os.fdopen(handle, "w") as out:
+                out.write(text)
+        except OSError:
+            if copy is not None:
+                os.unlink(copy)
+        else:
+            print(f"the result was saved to {copy} instead", file=sys.stderr)
+        raise
 
 
 def _write_private(path: Path, text: str) -> None:
     """The result holds statement shapes, schema names and plans."""
+    # A device, a pipe or /dev/stdout cannot be replaced by another file.
+    special = os.path.abspath(path).startswith(("/dev/", "/proc/"))
+    # A new file would leave the other names of a hard link with the old content.
+    linked = path.is_file() and path.stat().st_nlink > 1
+    if not special and not linked and (path.is_file() or not path.exists()):
+        try:
+            _replace(path.resolve(), text)
+            return
+        except OSError as error:
+            # The file can be written but not replaced, such as a mounted file. A full disk
+            # is not one of these: writing in place would empty the old result.
+            if error.errno not in (errno.EACCES, errno.EPERM, errno.EBUSY, errno.EROFS):
+                raise
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
         if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             try:
@@ -210,19 +293,49 @@ def _write_private(path: Path, text: str) -> None:
         handle.write(text)
 
 
+def _replace(path: Path, text: str) -> None:
+    """Put a complete private file at path, or leave what is there."""
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".replaysql-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w") as out:
+            if path.exists() and hasattr(os, "fchown"):  # the owner stays, also under sudo
+                old = path.stat()
+                os.fchown(out.fileno(), old.st_uid, old.st_gid)
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def _result(path: Path) -> dict[str, Any]:
+    wrong = f"{path}: not a replay result file, pass the file written by replay -o"
+    try:
+        side = json.loads(path.read_text())
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError(wrong) from None
+    if not isinstance(side, dict) or "format" not in side:
+        raise ValueError(wrong)
+    if side["format"] != FORMAT:
+        raise ValueError(f"{path}: written by another version of replaysql, run that replay again")
+    if not RESULT_KEYS <= side.keys():
+        raise ValueError(wrong)
+    return side
+
+
 def _compare(args: argparse.Namespace) -> int:
     paths = [args.base, args.new] + ([args.repeat] if args.repeat else [])
-    sides = [json.loads(path.read_text()) for path in paths]
+    sides = [_result(path) for path in paths]
     base, new = sides[:2]
-    for side in sides:
-        if side.get("format") != FORMAT:
-            raise ValueError("result file from another version of this tool")
     if len({side["capture"] for side in sides}) != 1:
         raise ValueError("the results come from different captures")
     if len({side["clock"] for side in sides}) != 1:
         raise ValueError("only some of the results used --server-clock, so NOW() differs")
     if len({side["statement_timeout"] for side in sides}) != 1:
         raise ValueError("the results used different values of --statement-timeout")
+    if base["allow_writes"] != new["allow_writes"]:
+        raise ValueError("only one of base and new used --allow-writes, replay both the same way")
     if args.repeat:
         for name in ("version", "allow_writes"):
             if sides[2][name] != base[name]:
