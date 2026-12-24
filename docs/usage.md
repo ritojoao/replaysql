@@ -24,6 +24,8 @@ SET mysql-eventslog_default_log=1;
 LOAD MYSQL VARIABLES TO RUNTIME;
 ```
 
+Without `mysql-eventslog_stmt_parameters=1`, every prepared statement with placeholders is dropped.
+
 Set `mysql-eventslog_default_log=0` and load the variables again when you have enough traffic.
 
 ### Slow query log
@@ -63,15 +65,22 @@ For a slow log, `replay` also needs the address of the server it came from:
 replaysql replay replay.log --source prod-db:3306 --host new --user replay -o new.json
 ```
 
+These options are also useful:
+
+- `--only-user app` keeps only the statements of one captured user. Use it to drop `root` or monitoring sessions, for example from a slow log. `inspect` and `check` take it too.
+- `--port` is the port of the target. The default is 3306.
+- `--label` is the name of the server in the report. The default is `host:port`.
+- `--unsigned-ints` reads negative integer parameters as unsigned values. See [safety and limits](safety-and-limits.md#limits).
+
 `--repeat` takes a second replay on a server equal to the base, with the same version and the same `--allow-writes`. It is used as the noise level: latency must be worse than both, and a result or row count that already differs between those two is not reported. An error seen in the repeat is reported only when it is 2 times as frequent on the new server (`--ratio`). Use it: without it, small differences such as the time of a `COMMIT` can look like regressions. It lowers the noise but does not remove it. On a busy machine, equal servers can still look 2 times slower on short statements, in the median too. Run nothing else on the machine, and replay again before you trust a result with no plan change.
 
 Replayed writes change the data. Restore the backup before you replay again on the same server.
 
 Before each write, and before each read that uses `NOW()`, `CURDATE()` or a similar function, `replay` runs `SET TIMESTAMP` with the captured time. Every server then stores and returns the same time, and a filter such as `created_at > NOW() - INTERVAL 1 DAY` finds the rows it found in the capture. This is never part of the measured time, but it is one more round trip, so it can add delay to a session that is already behind the captured pace. Use `--server-clock` on every replay to turn it off.
 
-A statement is slower when its median, or its p95 with 20 executions or more, grows by 2 times and by 1 ms. It needs 5 executions. With fewer, a slow statement is listed as `MAYBE SLOWER` and does not change the exit code. Change this with `--ratio`, `--min-ms` and `--min-count`.
+A statement is slower when its median, or its p95 with 20 executions or more, grows by 2 times and by 1 ms. It needs 5 executions that worked on both sides. With fewer, a slow statement is listed as `MAYBE SLOWER` and does not change the exit code. Change this with `--ratio`, `--min-ms` and `--min-count`.
 
-`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections, a connection was lost or you pressed Ctrl-C. `replay` does the same. `compare` also exits with 2 when every read and write failed on the base, because then nothing was tested. A statement that fails on both sides, with no error in the capture, is listed as `FAILED ON BOTH SIDES`. When none of its executions worked and there is no regression, `compare` exits with 2, because that statement was not tested. A changed plan alone is reported but is not a regression.
+`compare` exits with 0 when there is no regression, 1 when there is one and 2 on error. It also exits with 2 when a replay is incomplete, for example because the target ran out of connections, a connection was lost or you pressed Ctrl-C. `replay` does the same. `compare` also exits with 2 when every read and write failed on the base, because then nothing was tested. A statement that fails on both sides, with no error in the capture, is listed as `FAILED ON BOTH SIDES`. When none of its executions worked and there is no regression, `compare` exits with 2, because that statement was not tested. A changed plan alone is reported but is not a regression. A different row count, listed as `DIFFERENT ROW COUNT` for writes and for reads whose rows are not compared, is reported but does not change the exit code. In JSON it is `different_row_counts`.
 
 In each group of the report, the statement that added the most total time comes first. The total counts only the executions that worked on both sides. The report also lists the server settings that differ between the two servers, from a fixed list of settings that can change results, plans or latency, and shows when the repeat server is not configured like the base.
 
@@ -79,7 +88,7 @@ Different results count as a regression only when both replays were read-only. W
 
 ### Check a target first
 
-`check` takes the same options as `replay` and does not run the capture. It exits with 2 when the target is not ready.
+`check` takes the options of `replay`, except `-o`, `--label` and `--server-clock`. It does not run the capture. It exits with 2 when the target is not ready.
 
 ```bash
 replaysql check events.* --host new --user replay --allow-writes
