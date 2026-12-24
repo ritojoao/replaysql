@@ -12,7 +12,10 @@ BANNER = (
     "Time                 Id Command    Argument\n"
 )
 SPANS = "transaction spans a server start banner"
-NO_SCHEMA = "no banner and no 'use' yet, replayed without a default database"
+NO_SCHEMA = (
+    "no banner and no 'use' yet, replayed without a default database "
+    "(start the capture with FLUSH SLOW LOGS)"
+)
 
 
 def entry(sql, second=1, thread=7, use=""):
@@ -57,6 +60,12 @@ def test_a_transaction_across_a_banner_is_noted(read):
     assert spanning(read(before, after)) == 1
     done = before + entry("commit", 3)
     assert spanning(read(done + BANNER + entry("select 1", 4) + entry("select 2", 5))) == 0
+
+
+def test_a_banner_at_the_end_of_a_file_counts_in_the_next_one(read):
+    before = BANNER + entry("begin", 1) + entry("delete from t", 2) + BANNER
+    after = entry("insert into u values(1)", 3) + entry("commit", 4)
+    assert spanning(read(before, after)) == 1
 
 
 def test_a_file_without_a_banner_goes_on_in_the_schema_of_the_file_before(read):
@@ -187,4 +196,25 @@ def test_a_server_wide_autocommit_leaves_the_session(server_wide):
 )
 def test_the_autocommit_of_the_session_still_counts(own):
     result = kept([own, "update a", "update b", "commit", "select 1"], 20)
+    assert "update b" not in result and result[-1] == "select 1"
+
+
+def test_a_ddl_refused_inside_xa_does_not_commit():
+    texts = [
+        "xa start 'x'",
+        "update a",
+        ("create table z(i int)", 1399),
+        "update b",
+        "xa end 'x'",
+        "xa prepare 'x'",
+        "xa rollback 'x'",
+        "select 1",
+    ]
+    assert kept(texts, 30) == ["select 1"]
+
+
+@pytest.mark.parametrize("word", ["'global'", '"persist"', "'it\\'s global'", "'a'' global'"])
+def test_a_scope_word_in_a_string_is_not_a_scope(word):
+    texts = [f"set @a={word}, autocommit=0", "update a", "update b", "rollback", "select 1"]
+    result = kept(texts, 20)
     assert "update b" not in result and result[-1] == "select 1"

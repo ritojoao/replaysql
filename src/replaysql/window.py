@@ -13,13 +13,14 @@ from .capture import Capture, Event, _mask, classify
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 _DEADLOCK = 1213  # the server has already rolled the transaction back
 # A statement that fails with one of these does not commit: it never got to run.
-_NOT_RUN = {1046, 1064, 1103, 1149}
+_NOT_RUN = {1046, 1064, 1103, 1149, 1399}  # 1399: DDL inside XA
 _BEGIN = re.compile(r"(begin|start transaction|xa (start|begin))\b", re.I)
 _END = re.compile(r"(commit|rollback(?! (work )?to\b)|xa (commit|rollback))\b", re.I)
 _CHAIN = re.compile(r"(?<!\bno )\bchain\b", re.I)
 _AUTOCOMMIT = re.compile(r"(?:(?<![\w@'\"])|@@)autocommit ?:?= ?['\"]?(\w+|\?)", re.I)
 # A scope word also covers the names without one that follow it. A scope after @@ does not.
 _SCOPE = re.compile(r"(?<![\w@.])(global|persist|persist_only|session|local)\b", re.I)
+_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
 _DOTTED = re.compile(r"@@(\w+) ?\. ?$")
 _SERVER_WIDE = ("global", "persist", "persist_only")
 # These commit the open transaction, and nothing after them belongs to it.
@@ -168,7 +169,7 @@ def _session_autocommit(sql: str) -> str | None:
     text = _mask(sql, ("value", "double"))[0]
     value = None
     for found in _AUTOCOMMIT.finditer(text):
-        before = text[: found.start()]
+        before = _STRING.sub("?", text[: found.start()])  # a word in a string is not a scope
         if dotted := _DOTTED.search(before):
             scope = dotted[1]
         elif found[0].startswith("@@"):

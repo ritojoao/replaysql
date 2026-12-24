@@ -81,7 +81,12 @@ def load_slow_log(paths: Iterable[Path], username: str | None = None) -> Capture
     files.sort(key=lambda file: file[1][0].end_us if file[1] else file[0])
     # A file without a banner goes on from the file before it, and so does its schema.
     schema: str | None = _CARRIED
-    for _, entries, last_schema in files:
+    banner = False  # one that no entry followed in its file
+    for _, entries, last_schema, last_banner in files:
+        if entries:
+            entries[0].banner |= banner
+            banner = False
+        banner |= last_banner
         for entry in entries:
             if entry.schema == _CARRIED:
                 entry.schema = schema
@@ -91,7 +96,7 @@ def load_slow_log(paths: Iterable[Path], username: str | None = None) -> Capture
     busy_until: dict[str, int] = {}
     banners = 0
     banners_before: list[int] = []  # for each event
-    for entry in (entry for _, entries, _ in files for entry in entries):
+    for entry in (entry for _, entries, _, _ in files for entry in entries):
         banners += entry.banner
         thread = f"{entry.user}@{entry.client}#{entry.thread}"
         session = f"{thread}.{ended[thread]}"
@@ -122,7 +127,10 @@ def load_slow_log(paths: Iterable[Path], username: str | None = None) -> Capture
         if entry.errno is None:
             notes[UNKNOWN_ERRORS] += 1
         if entry.schema == _CARRIED and not admin:
-            notes["no banner and no 'use' yet, replayed without a default database"] += 1
+            notes[
+                "no banner and no 'use' yet, replayed without a default database "
+                "(start the capture with FLUSH SLOW LOGS)"
+            ] += 1
         banners_before.append(banners)
         capture.events.append(
             Event(
@@ -139,7 +147,7 @@ def load_slow_log(paths: Iterable[Path], username: str | None = None) -> Capture
                 rows=None if admin else entry.rows,
             )
         )
-    if notes["unreadable entry"] and not any(entries for _, entries, _ in files):
+    if notes["unreadable entry"] and not any(entries for _, entries, _, _ in files):
         raise ValueError(
             f"no entry could be read ({notes['unreadable entry']} unreadable). "
             "Only the slow log file format of MySQL 8.0 and 8.4 is tested"
@@ -160,6 +168,8 @@ def _spanning(capture: Capture, banners_before: list[int]) -> int:
 
     The server writes it after a restart, and also after FLUSH SLOW LOGS or a rotation.
     """
+    if len(set(banners_before)) < 2:
+        return 0
     count = 0
     for own in capture.sessions().values():
         seen: dict[int, set[int]] = {}
@@ -284,8 +294,8 @@ def _readings(chunks: list[_Chunk]) -> list[_Reading]:
 
 def _entries(
     chunks: list[_Chunk], readings: list[_Reading], notes: Counter[str]
-) -> tuple[list[_Entry], str | None]:
-    """Read one file, and return the schema at its end too.
+) -> tuple[list[_Entry], str | None, bool]:
+    """Read one file, and return the schema at its end and whether a banner ends it.
 
     The schema is written only when it changes, for the file as a whole.
     """
@@ -320,7 +330,7 @@ def _entries(
         else:
             # Never run a cut statement: it may have lost its WHERE.
             notes["unfinished statement"] += 1
-    return entries, schema
+    return entries, schema, banner
 
 
 def _chunks(path: Path, notes: Counter[str]) -> Iterator[_Chunk]:
