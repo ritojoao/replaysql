@@ -44,7 +44,9 @@ _LOCK_WAIT_TIMEOUT = 1205  # rolls back too with innodb_rollback_on_timeout
 _MAX_STATEMENTS = 200
 LEAD = 1.0  # seconds that a session connects before its first statement is due
 _GRACE = 2.0  # seconds that running statements get to finish after Ctrl-C
-_INTERRUPTED = "interrupted, later statements were not run"
+INTERRUPTED = "interrupted, later statements were not run"
+WATCHDOG_LOST = "--statement-timeout stopped working, its connection was lost"
+ROLLED_BACK_NOTE = "not run, the target had rolled their transaction back"
 _STATUS = (
     "Innodb_row_lock_waits",
     "Innodb_row_lock_time",
@@ -492,7 +494,7 @@ def replay(
     # From here on nothing may throw away what was measured.
     status: dict[str, int] = {}
     plans: Plans = {}
-    interrupted = bool(notes[_INTERRUPTED])
+    interrupted = bool(notes[INTERRUPTED])
     if not interrupted:
         try:
             status = _counters(target, before, notes)
@@ -746,7 +748,7 @@ def _run_all(
             thread.join(max(0.0, limit - time.perf_counter()))
         failures.append("interrupted")
         if notes is not None:
-            notes[_INTERRUPTED] = 1
+            notes[INTERRUPTED] = 1
         # Copies first, so that what is stopped now is not counted as measured.
         outcomes, failures = dict(outcomes), list(failures)
         _stop_running(target, list(guards), Counter() if notes is None else notes)
@@ -755,12 +757,12 @@ def _run_all(
         if watchdog.failed:
             failures.append("timeout connection lost")
             if notes is not None:
-                notes["--statement-timeout stopped working, its connection was lost"] = 1
+                notes[WATCHDOG_LOST] = 1
     if notes is not None and refused:
         notes["captured time not set, the server clock was used"] = len(refused)
     if notes is not None:
         if skipped:
-            notes["not run, the target had rolled their transaction back"] = len(skipped)
+            notes[ROLLED_BACK_NOTE] = len(skipped)
         notes.update(reason for reason in list(failures) if reason.startswith("session "))
     # Copies, because a statement that outlived the grace time may still add its result.
     outcomes, late, behind = dict(outcomes), list(late), list(behind)
@@ -792,7 +794,8 @@ def _rest_of_transaction(units: list[tuple[int, bool, Event]], index: int) -> se
     """The statements that would run in autocommit after the rollback of `units[index]`.
 
     SET still runs, because a rollback does not undo it. So does the COMMIT or ROLLBACK at the end,
-    which does nothing now, or opens the next transaction with AND CHAIN.
+    which does nothing now, or opens the next transaction with AND CHAIN. XA statements run too: the
+    server keeps the XA transaction, and without `XA END` the session cannot leave it.
     """
     began, inside, _ = units[index]
     rest: set[int] = set()
@@ -803,7 +806,7 @@ def _rest_of_transaction(units: list[tuple[int, bool, Event]], index: int) -> se
         text = _mask(event.sql, ())[0]
         if not inside or start != began or _END.match(text):
             break
-        if not re.match(r"set\b", text, re.I):
+        if not re.match(r"(set|xa)\b", text, re.I):
             rest.add(later)
     return rest
 

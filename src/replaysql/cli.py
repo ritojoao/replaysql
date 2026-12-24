@@ -25,7 +25,10 @@ from .compare import compare, render, report, verdict
 from .replay import (
     CLIENT_ERROR,
     FORMAT,
+    INTERRUPTED,
+    ROLLED_BACK_NOTE,
     TIMED_OUT,
+    WATCHDOG_LOST,
     Target,
     TargetRefused,
     addresses,
@@ -211,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
 def _interruptible() -> Iterator[Callable[[], None]]:
     """Make SIGTERM and SIGHUP end a replay like Ctrl-C, so that what was measured is kept.
 
-    Only the first one counts, and none after the yielded function was called.
+    Only the first one counts, and none after Ctrl-C or after the yielded function was called.
     """
     held: list[bool] = []
 
@@ -223,6 +226,10 @@ def _interruptible() -> Iterator[Callable[[], None]]:
             hold()
             raise KeyboardInterrupt
 
+    def ctrl_c(*_: object) -> None:
+        hold()  # a signal that follows must not stop the write of what was measured
+        raise KeyboardInterrupt
+
     before = {}
     if threading.current_thread() is threading.main_thread():
         for name in ("SIGTERM", "SIGHUP"):
@@ -230,6 +237,8 @@ def _interruptible() -> Iterator[Callable[[], None]]:
             # nohup ignores SIGHUP, and that must stay so.
             if number is not None and signal.getsignal(number) != signal.SIG_IGN:
                 before[number] = signal.signal(number, stop)
+        if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+            before[signal.SIGINT] = signal.signal(signal.SIGINT, ctrl_c)
     try:
         yield hold
     finally:
@@ -239,29 +248,40 @@ def _interruptible() -> Iterator[Callable[[], None]]:
 
 def _new_errors(result: dict[str, Any]) -> str:
     """The statements that failed here and not in the same way in the capture."""
-    errors = Counter(
-        event[1]
+    events = [
+        (group["kind"], event)
         for group in result["digests"].values()
         for event in group["events"].values()
-        if event[1] and event[1] != event[4]
-    )
+    ]
+    errors = Counter(event[1] for _, event in events if event[1] and event[1] != event[4])
     if not errors:
         return ""
     names = {TIMED_OUT: "timeout", CLIENT_ERROR: "client error"}
     top = ", ".join(f"{names.get(code, code)} x {count}" for code, count in errors.most_common(5))
     more = ", ..." if len(errors) > 5 else ""
-    return f"new errors: {sum(errors.values())} ({top}{more})"
+    text = f"new errors: {sum(errors.values())} ({top}{more})"
+    work = [event for kind, event in events if kind in ("read", "write")]
+    if work and all(event[1] and event[1] != event[4] for event in work):
+        text += "\nwarning: every read and write failed, run `replaysql check` on this target"
+    return text
 
 
 def _incomplete(result: dict[str, Any]) -> str:
-    text = (
-        f"incomplete replay: {result['executed']} of {result['expected']} events, "
-        f"{result['session_failures']} sessions failed or stopped early"
-    )
+    notes = result["notes"]
+    text = f"incomplete replay: {result['executed']} of {result['expected']} events"
+    # `session_failures` also counts these two, which are not sessions.
+    if failed := result["session_failures"] - sum(n in notes for n in (INTERRUPTED, WATCHDOG_LOST)):
+        text += f", {failed} sessions failed or stopped early"
     if result.get("interrupted"):
         text += ", interrupted"
-    notes = result["notes"]
-    if reasons := [f"{note} x {notes[note]}" for note in notes if note.startswith("session ")]:
+    if WATCHDOG_LOST in notes:
+        text += ", --statement-timeout stopped working"
+    reasons = [
+        f"{note} x {notes[note]}"
+        for note in notes
+        if note.startswith("session ") or note == ROLLED_BACK_NOTE
+    ]
+    if reasons:
         text += f" ({'; '.join(reasons)})"
     limits = {name for n, name in _LIMITS.items() if f"session not opened: error {n}" in notes}
     if limits:

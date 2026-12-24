@@ -11,7 +11,7 @@ from mysql.connector.errors import OperationalError, ProgrammingError
 
 from replaysql import replay as module
 from replaysql.capture import Capture, Event
-from replaysql.cli import main
+from replaysql.cli import _incomplete, _interruptible, main
 from replaysql.replay import (
     Session,
     Target,
@@ -234,6 +234,22 @@ def test_a_deadlock_with_autocommit_off(server):
     assert ran[:4] == ["set autocommit=0", "update a set v=1", "commit", "select 1"]
 
 
+def test_a_deadlock_inside_xa_still_leaves_the_xa_transaction(server):
+    statements = [
+        "xa start 'x'",
+        "update a set v=1",
+        "update b set v=1",
+        "xa end 'x'",
+        "xa prepare 'x'",
+        "xa commit 'x'",
+        "begin",
+    ]
+    server.errors.update({"update a set v=1": 1213, "xa end 'x'": 1614})
+    run(statements, allow_writes=True)
+    ran = [sql for sql in server.sent if sql in statements]
+    assert ran == [sql for sql in statements if sql != "update b set v=1"]
+
+
 def test_a_deadlock_of_the_capture_changes_nothing(server):
     events = capture_of("begin", "update a set v=1", "select 1")
     events[1] = Event(1, "s", 1, 1, "t", "d", events[1].sql, False, (), 1213, None)
@@ -279,7 +295,7 @@ def test_a_lost_connection_does_not_blame_max_connections(server, monkeypatch, t
     assert "connection lost, error 2013" in err and "max_connections" not in err
 
 
-def cli(monkeypatch, tmp_path, *statements):
+def cli(monkeypatch, tmp_path, *statements, writes=False):
     log = tmp_path / "x.json"
     lines = [
         {"event": "COM_QUERY", "thread_id": 1, "starttime_timestamp_us": i, "query": sql}
@@ -289,13 +305,51 @@ def cli(monkeypatch, tmp_path, *statements):
     log.write_text("".join(json.dumps(line) + "\n" for line in lines))
     monkeypatch.setenv("REPLAYSQL_PASSWORD", "x")
     output = str(tmp_path / "out.json")
-    return main(["replay", str(log), "--host", "h", "--user", "u", "-o", output])
+    flags = ["--allow-writes"] if writes else []
+    return main(["replay", str(log), "--host", "h", "--user", "u", "-o", output, *flags])
 
 
 def test_failed_statements_are_counted(server, monkeypatch, tmp_path, capsys):
     server.errors.update({"select 1": 1146, "select 2": 1146})
     assert cli(monkeypatch, tmp_path, "select 1", "select 2", "select 3") == 0
-    assert "new errors: 2 (1146 x 2)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "new errors: 2 (1146 x 2)" in out and "every read and write" not in out
+
+
+def test_a_replay_where_everything_failed_points_to_check(server, monkeypatch, tmp_path, capsys):
+    server.errors["select 1"] = 1146
+    assert cli(monkeypatch, tmp_path) == 0
+    assert "every read and write failed, run `replaysql check`" in capsys.readouterr().out
+
+
+def test_skipped_statements_are_the_reason_shown(server, monkeypatch, tmp_path, capsys):
+    server.errors["update a set v=1"] = 1213
+    monkeypatch.setattr(module, "_read_plans", lambda *_: None)
+    lines = ("begin", "update a set v=1", "select 1", "commit")
+    assert cli(monkeypatch, tmp_path, *lines, writes=True) == 2
+    err = capsys.readouterr().err
+    assert "had rolled their transaction back x 1" in err and "sessions failed" not in err
+
+
+@pytest.mark.parametrize("marker", [module.INTERRUPTED, module.WATCHDOG_LOST])
+def test_a_marker_is_not_counted_as_a_session(marker):
+    result = {"executed": 1, "expected": 2, "session_failures": 1, "notes": {marker: 1}}
+    assert "sessions failed" not in _incomplete(result)
+
+
+def test_a_signal_after_ctrl_c_is_ignored(default_signals):
+    old = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        with _interruptible():
+            with pytest.raises(KeyboardInterrupt):
+                signal.raise_signal(signal.SIGINT)
+            try:
+                signal.raise_signal(signal.SIGTERM)
+            except KeyboardInterrupt:  # it would end the whole test run
+                pytest.fail("the signal interrupted again")
+        assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    finally:
+        signal.signal(signal.SIGTERM, old)
 
 
 # Stopping
