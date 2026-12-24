@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-24)
+
+The format of the result files did not change. Files written by 0.3 can be compared with this version.
 
 Changed:
 
