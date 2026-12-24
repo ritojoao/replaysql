@@ -6,9 +6,15 @@ import argparse
 import json
 import math
 import os
+import signal
 import stat
 import sys
+import threading
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from mysql.connector.errors import Error
 
@@ -16,11 +22,22 @@ from . import __version__
 from .capture import Capture, classify, load
 from .check import FAIL, check
 from .compare import compare, render, report, verdict
-from .replay import FORMAT, Target, TargetRefused, addresses, is_incomplete, replay
+from .replay import (
+    CLIENT_ERROR,
+    FORMAT,
+    TIMED_OUT,
+    Target,
+    TargetRefused,
+    addresses,
+    is_incomplete,
+    replay,
+)
 from .slowlog import is_slow_log, load_slow_log
 from .window import cut, parse_time, peak_sessions, show_time
 
 PASSWORD = "REPLAYSQL_PASSWORD"
+# A session that the server refused with one of these had too little room.
+_LIMITS = {1040: "max_connections", 1203: "max_user_connections", 1226: "max_user_connections"}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -167,27 +184,89 @@ def main(argv: list[str] | None = None) -> int:
             return 2 if any(level == FAIL for level, _ in lines) else 0
         _check_output(args.output)
         label = args.label or f"{args.host}:{args.port}"
-        result = replay(
-            capture,
-            target,
-            allow_writes=args.allow_writes,
-            label=label,
-            server_clock=args.server_clock,
-            statement_timeout=args.statement_timeout,
-        )
-        _write_private(args.output, json.dumps(result))
+        with _interruptible() as hold:
+            result = replay(
+                capture,
+                target,
+                allow_writes=args.allow_writes,
+                label=label,
+                server_clock=args.server_clock,
+                statement_timeout=args.statement_timeout,
+            )
+            hold()
+            _write_private(args.output, json.dumps(result))
         done = sum(len(group["events"]) for group in result["digests"].values())
         print(f"{done} events on {result['version']}, notes: {result['notes']}")
+        if errors := _new_errors(result):
+            print(errors)
         if is_incomplete(result):
-            raise ValueError(
-                f"incomplete replay: {result['executed']} of {result['expected']} events, "
-                f"{result['session_failures']} sessions failed or stopped early "
-                "(check max_connections)"
-            )
+            raise ValueError(_incomplete(result))
         return 0
     except (OSError, ValueError, TargetRefused, Error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+
+
+@contextmanager
+def _interruptible() -> Iterator[Callable[[], None]]:
+    """Make SIGTERM and SIGHUP end a replay like Ctrl-C, so that what was measured is kept.
+
+    Only the first one counts, and none after the yielded function was called.
+    """
+    held: list[bool] = []
+
+    def hold() -> None:
+        held.append(True)
+
+    def stop(*_: object) -> None:
+        if not held:
+            hold()
+            raise KeyboardInterrupt
+
+    before = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)  # Windows has no SIGHUP
+            # nohup ignores SIGHUP, and that must stay so.
+            if number is not None and signal.getsignal(number) != signal.SIG_IGN:
+                before[number] = signal.signal(number, stop)
+    try:
+        yield hold
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
+def _new_errors(result: dict[str, Any]) -> str:
+    """The statements that failed here and not in the same way in the capture."""
+    errors = Counter(
+        event[1]
+        for group in result["digests"].values()
+        for event in group["events"].values()
+        if event[1] and event[1] != event[4]
+    )
+    if not errors:
+        return ""
+    names = {TIMED_OUT: "timeout", CLIENT_ERROR: "client error"}
+    top = ", ".join(f"{names.get(code, code)} x {count}" for code, count in errors.most_common(5))
+    more = ", ..." if len(errors) > 5 else ""
+    return f"new errors: {sum(errors.values())} ({top}{more})"
+
+
+def _incomplete(result: dict[str, Any]) -> str:
+    text = (
+        f"incomplete replay: {result['executed']} of {result['expected']} events, "
+        f"{result['session_failures']} sessions failed or stopped early"
+    )
+    if result.get("interrupted"):
+        text += ", interrupted"
+    notes = result["notes"]
+    if reasons := [f"{note} x {notes[note]}" for note in notes if note.startswith("session ")]:
+        text += f" ({'; '.join(reasons)})"
+    limits = {name for n, name in _LIMITS.items() if f"session not opened: error {n}" in notes}
+    if limits:
+        text += f", check {' and '.join(sorted(limits))}"
+    return text
 
 
 def _check_output(path: Path) -> None:
