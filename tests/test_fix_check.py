@@ -23,7 +23,7 @@ def made(statements, errnos=None):
 def run(monkeypatch):
     """Runs check() on a fake server. `broken` gives (errno, message) by statement."""
 
-    def go(statements, broken=None, writes=False, errnos=None, notes=None, **server):
+    def go(statements, broken=None, writes=False, errnos=None, notes=None, timeout=None, **server):
         version = server.get("version", "8.4.13")
         grant = server.get("grant", "SELECT")
 
@@ -57,7 +57,8 @@ def run(monkeypatch):
         monkeypatch.setattr(check_module, "explain", explain)
         capture = Capture(made(statements, errnos))
         capture.notes.update(notes or {})
-        return check(capture, Target("127.0.0.1", 1, "u", "p"), allow_writes=writes)
+        target = Target("127.0.0.1", 1, "u", "p")
+        return check(capture, target, allow_writes=writes, statement_timeout=timeout)
 
     return go
 
@@ -205,3 +206,92 @@ def test_a_slow_explain_is_stopped(monkeypatch, answers):
     )
     assert (OK, "0 of 1 statements can be explained") in lines
     assert (WARN, "stopped by --statement-timeout: 1 statements, such as") in lines
+
+
+@pytest.mark.parametrize(
+    ("statements", "name"),
+    [
+        (["create table staging(i int)", "rename table staging to report"], "report"),
+        (["create table n like t", "rename table t to _t_old, n to t"], "_t_old"),
+        (["RENAME TABLES `x` TO `t`.`gone`"], "gone"),
+        (["alter table x rename to gone"], "gone"),
+        (["alter table `x` add c int default 5, rename `t`.`gone`"], "gone"),
+        (["/* c */ ALTER TABLE x RENAME AS gone"], "gone"),
+    ],
+)
+def test_a_table_that_the_capture_renames_to(run, statements, name):
+    select = f"select * from {name}"
+    broken = {select: (1146, f"Table 't.{name}' doesn't exist")}
+    lines = run([*statements, select], broken, writes=True)
+    assert levels(lines, "error 1146") == [WARN]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "rename table gone to other",
+        "alter table x rename column a to gone",
+        "alter table x rename index a to gone",
+        "alter table x add `rename to gone` int",
+        "alter table x comment 'rename to gone'",
+    ],
+)
+def test_a_rename_that_does_not_give_the_table(run, statement):
+    lines = run(["select * from gone", statement], {"select * from gone": GONE}, writes=True)
+    assert levels(lines, "error 1146") == [FAIL]
+
+
+@pytest.mark.parametrize(
+    "create",
+    [
+        "CREATE TABLE /*!32312 IF NOT EXISTS*/ `gone` (i int)",
+        'create table "gone"(i int)',
+        'create table "t"."gone"(i int)',
+        "/*!50001 CREATE VIEW `gone` AS select 1 */",
+    ],
+)
+def test_other_ways_to_write_a_create(run, create):
+    lines = run(["select * from gone", create], {"select * from gone": GONE}, writes=True)
+    assert levels(lines, "error 1146") == [WARN]
+
+
+@pytest.mark.parametrize(
+    ("version", "level"), [("10.6.18-MariaDB", WARN), ("10.11.8-MariaDB", FAIL)]
+)
+def test_super_on_mariadb_before_and_after_10_11(run, version, level):
+    lines = run(["update a"], version=version, writes=True, read_only="1", grant="SUPER")
+    assert levels(lines, "read-only, writes") + levels(lines, "read_only, but") == [level]
+
+
+@pytest.mark.parametrize("opens", [True, False])
+def test_no_explain_without_the_time_limit(run, monkeypatch, opens):
+    class Lost:
+        failed = False
+
+        def __init__(self, *_):
+            if not opens:
+                raise DatabaseError(errno=2003)
+
+        def guard(self, session):
+            watchdog = self
+
+            class Guard:
+                def begin(self):
+                    watchdog.failed = True
+
+                def finish(self):
+                    return False
+
+            return Guard()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(check_module, "Watchdog", Lost)
+    lines = run(["select 1", "select a from b"], timeout=1)
+    if opens:
+        assert (OK, "1 of 2 statements can be explained") in lines
+        assert levels(lines, "1 statements were not explained") == [WARN]
+    else:
+        assert levels(lines, "error 2003") == [WARN]
+        assert not levels(lines, "statements can be explained")

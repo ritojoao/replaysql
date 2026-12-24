@@ -7,7 +7,7 @@ from collections import Counter
 
 from mysql.connector.errors import Error
 
-from .capture import Capture, Event, shape
+from .capture import Capture, Event, _mask, shape
 from .replay import (
     _EXPLAINABLE,
     CLIENT_ERROR,
@@ -32,13 +32,23 @@ _DENIED = {1044: "no access to the schema", 1142: "no access to the table"}
 _DENIED |= {1143: "no access to a column", 1370: "no access to a routine"}
 _NO_PLAN = {1345: "EXPLAIN needs SHOW VIEW"}
 # A name, plain or quoted, and a user as DEFINER writes it.
-_NAME = r"(?:`(?:[^`]|``)*`|[\w$]+)"
+_QUOTED = r'`(?:[^`]|``)*`|"(?:[^"]|"")*"'  # double quotes are names under ANSI_QUOTES
+_NAME = rf"(?:{_QUOTED}|[\w$]+)"
 _USER = rf"(?:{_NAME}|\?)(?:\(\))?(?: ?@ ?(?:{_NAME}|\?))?"
 _CREATES = re.compile(
     r"create (?:or replace )?"
     rf"(?:(?:temporary|algorithm ?= ?\w+|definer ?= ?{_USER}|sql security \w+) )*"
     rf"(table|view|database|schema) (?:if not exists )?({_NAME})(?: ?\. ?({_NAME}))?",
     re.I,
+)
+_RENAMES = re.compile(
+    r"(?:(?P<tables>rename (?:table|tables))|alter (?:online )?(?:ignore )?table) ", re.I
+)
+# Where a new name is given. Quoted names match first, so that no word inside one counts.
+_TARGET = rf"({_NAME})(?: ?\. ?({_NAME}))?"
+_TO = re.compile(rf"{_QUOTED}|\bto {_TARGET}", re.I)
+_RENAME_TO = re.compile(
+    rf"{_QUOTED}|\brename (?!(?:column|index|key)\b)(?:(?:to|as) )?{_TARGET}", re.I
 )
 # The object that the message of error 1049 or 1146 names.
 _NAMED = re.compile(r"'(.+?)'(?!\w)")
@@ -47,8 +57,9 @@ _POWERFUL = re.compile(
 )
 # read_only does not stop a user with one of these, super_read_only does.
 _WRITES_ANYWAY = re.compile(r"\b(ALL PRIVILEGES ON \*\.\*|SUPER|CONNECTION_ADMIN)")
-# MariaDB has its own privilege for that, and SUPER is not enough.
+# MariaDB has its own privilege for that. Since 10.11, SUPER no longer includes it.
 _MARIADB_WRITES_ANYWAY = re.compile(r"\b(ALL PRIVILEGES ON \*\.\*|READ[_ ]ONLY ADMIN)")
+_OLD_MARIADB_WRITES_ANYWAY = re.compile(rf"{_MARIADB_WRITES_ANYWAY.pattern}|\bSUPER\b")
 _UNKNOWN_VARIABLE = 1193
 
 
@@ -82,7 +93,7 @@ def check(
         out.append(_encryption(control, target))
         # A hint, not a proof: roles are not expanded.
         grants = " ".join(str(row[0]) for row in control.fetch("SHOW GRANTS"))
-        bypass = _MARIADB_WRITES_ANYWAY if "mariadb" in about[0].lower() else _WRITES_ANYWAY
+        bypass = _bypass(about[0])
         if allow_writes and any(value != "0" for value in about[6:]):
             text = "the target is read-only (innodb_read_only, such as an Aurora reader)"
             out.append((FAIL, f"{text}, writes would fail"))
@@ -98,6 +109,15 @@ def check(
     finally:
         control.close()
     return out + _statements(target, allow_writes, events, kinds, statement_timeout)
+
+
+def _bypass(version: str) -> re.Pattern[str]:
+    """The privileges that let a user write to a read_only server of this version."""
+    if "mariadb" not in version.lower():
+        return _WRITES_ANYWAY
+    number = re.match(r"(\d+)\.(\d+)", version)
+    old = number is not None and (int(number[1]), int(number[2])) < (10, 11)
+    return _OLD_MARIADB_WRITES_ANYWAY if old else _MARIADB_WRITES_ANYWAY
 
 
 def _about(control: Session) -> list[str]:
@@ -163,7 +183,11 @@ def _statements(
                 why = f"error {error.errno}, no connection for --statement-timeout"
                 return [(WARN, f"{why}, the statements were not explained")]
         guard = watchdog.guard(session) if watchdog else None
+        explained = 0
         for event in sent:
+            if watchdog and watchdog.failed:  # never explain without the limit
+                break
+            explained += 1
             problem: tuple[int, str] | None = None
             if guard:
                 guard.begin()
@@ -182,12 +206,15 @@ def _statements(
         if watchdog:
             watchdog.close()
         session.close()
-    good = len(sent) - sum(map(len, failed.values()))
+    good = explained - sum(map(len, failed.values()))
     out: list[Line] = [(OK, f"{good} of {len(sent)} statements can be explained")]
     if unsent := len(samples) - len(sent):
         out.append((WARN, f"{unsent} statements have no EXPLAIN and were not checked"))
     if watchdog and watchdog.failed:
-        out.append((WARN, "--statement-timeout stopped working, its connection was lost"))
+        text = "--statement-timeout stopped working, its connection was lost"
+        if left := len(sent) - explained:
+            text += f", {left} statements were not explained"
+        out.append((WARN, text))
     created = _created(events) if failed.keys() & _MISSING.keys() else set()
     groups: dict[tuple[int, str], list[Event]] = {}
     for number, own in failed.items():
@@ -210,18 +237,34 @@ def _statements(
 def _created(events: list[Event]) -> set[tuple[str, str]]:
     """The tables, views and schemas that the replay itself creates, as (schema, name).
 
-    A schema has an empty name.
+    A rename creates its new name. A schema has an empty name.
     """
-    texts = {(e.schema, e.sql) for e in events if e.errno == 0 and "create" in e.sql.lower()}
+    texts = {
+        (e.schema, e.sql)
+        for e in events
+        if e.errno == 0 and ("create" in e.sql.lower() or "rename" in e.sql.lower())
+    }
     created = set()
     for schema, sql in texts:
-        if found := _CREATES.match(shape(sql)):
-            kind, first, second = (part and part.strip("`").lower() for part in found.groups())
+        # Unlike shape(), this opens /*! comments, as mysqldump writes them, and keeps "names".
+        code = _mask(sql, ("name", "double"))[0]
+        if found := _CREATES.match(code):
+            kind, first, second = (_plain(part) for part in found.groups())
             if kind in ("database", "schema"):
                 created.add((first, ""))
             else:
                 created.add((first, second) if second else (schema.lower(), first))
+        elif found := _RENAMES.match(code):
+            target = _TO if found["tables"] else _RENAME_TO
+            for new in target.finditer(code, found.end()):
+                if new[1]:
+                    first, second = _plain(new[1]), _plain(new[2])
+                    created.add((first, second) if second else (schema.lower(), first))
     return created
+
+
+def _plain(name: str | None) -> str:
+    return (name or "").strip('`"').lower()
 
 
 def _will_exist(number: int, message: str, created: set[tuple[str, str]]) -> bool:
