@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 import socket
 import threading
@@ -19,6 +20,7 @@ from mysql.connector.protocol import MySQLProtocol
 from .capture import (
     Capture,
     Event,
+    _mask,
     classify,
     comparable_result,
     is_ordered,
@@ -27,6 +29,7 @@ from .capture import (
     shape,
     uses_clock,
 )
+from .window import _END, _units, peak_sessions
 
 # 2: other temporal values, order and digests. 3: captured clock, settings. 4: window, timeout
 FORMAT = 4
@@ -34,10 +37,16 @@ CLIENT_ERROR = -1
 TIMED_OUT = -2  # stopped by --statement-timeout
 _LOST_CONNECTION = {2006, 2013, 2055, 4031}
 _NO_SUCH_THREAD = 1094
+_TOO_MANY_STATEMENTS = 1461  # max_prepared_stmt_count, which is shared by the whole server
+# The server has rolled the transaction back: deadlock, also inside XA.
+_ROLLED_BACK = frozenset({1213, 1614})
+_LOCK_WAIT_TIMEOUT = 1205  # rolls back too with innodb_rollback_on_timeout
 _MAX_STATEMENTS = 200
 LEAD = 1.0  # seconds that a session connects before its first statement is due
 _GRACE = 2.0  # seconds that running statements get to finish after Ctrl-C
-_INTERRUPTED = "interrupted, later statements were not run"
+INTERRUPTED = "interrupted, later statements were not run"
+WATCHDOG_LOST = "--statement-timeout stopped working, its connection was lost"
+ROLLED_BACK_NOTE = "not run, the target had rolled their transaction back"
 _STATUS = (
     "Innodb_row_lock_waits",
     "Innodb_row_lock_time",
@@ -63,8 +72,11 @@ _SETTINGS = (
     "innodb_io_capacity",
     "innodb_lock_wait_timeout",
     "innodb_log_buffer_size",
+    "innodb_log_file_size",
+    "innodb_log_files_in_group",
     "innodb_page_size",
     "innodb_redo_log_capacity",
+    "innodb_rollback_on_timeout",
     "internal_tmp_mem_storage_engine",
     "join_buffer_size",
     "log_bin",
@@ -74,6 +86,8 @@ _SETTINGS = (
     "max_heap_table_size",
     "optimizer_switch",
     "performance_schema",
+    "query_cache_size",
+    "query_cache_type",
     "range_optimizer_max_mem_size",
     "read_rnd_buffer_size",
     "slow_query_log",
@@ -86,6 +100,7 @@ _SETTINGS = (
     "time_zone",
     "tmp_table_size",
     "transaction_isolation",
+    "tx_isolation",  # the name before MySQL 5.7.20
 )
 
 
@@ -143,8 +158,8 @@ def select(
 
 
 def refuse_engine(version: str) -> None:
-    """These speak the MySQL protocol, but the read-only session is not a protection there."""
-    if engine := re.search(r"tidb|vitess", version, re.I):
+    """These speak the MySQL protocol but are not MySQL, so what protects there may not here."""
+    if engine := re.search(r"tidb|vitess|mariadb", version, re.I):
         raise TargetRefused(f"the target is {engine[0]}, only MySQL is supported")
 
 
@@ -183,6 +198,8 @@ def keep_temporal_bytes(connection: Any) -> None:
 
 class Session:
     """One connection that repeats what one captured client did."""
+
+    max_statements = _MAX_STATEMENTS  # lowered when the server has room for fewer
 
     def __init__(self, target: Target, allow_writes: bool) -> None:
         self._target = target
@@ -240,11 +257,9 @@ class Session:
         key = (self._schema, sql)
         statement = self._statements.get(key)
         if statement is None:
-            statement = self._conn.cmd_stmt_prepare(sql.encode("utf-8", "surrogateescape"))
-            self._statements[key] = statement
-            if len(self._statements) > _MAX_STATEMENTS:
-                _, oldest = self._statements.popitem(last=False)
-                self._conn.cmd_stmt_close(oldest["statement_id"])
+            while self._statements and len(self._statements) >= self.max_statements:
+                self._close_oldest()
+            statement = self._statements[key] = self._prepare(sql)
         else:
             self._statements.move_to_end(key)
         if len(params) != len(statement["parameters"]):
@@ -262,6 +277,20 @@ class Session:
         while (row := self._conn.get_row(binary=True, columns=columns)[0]) is not None:
             rows.append(row)
         return len(rows), rows, [column[0] for column in columns]
+
+    def _prepare(self, sql: str) -> Any:
+        """Prepare, giving up statements of this session while the server has no room."""
+        while True:
+            try:
+                return self._conn.cmd_stmt_prepare(sql.encode("utf-8", "surrogateescape"))
+            except Error as error:
+                if error.errno != _TOO_MANY_STATEMENTS or not self._statements:
+                    raise
+                self._close_oldest()
+
+    def _close_oldest(self) -> None:
+        _, oldest = self._statements.popitem(last=False)
+        self._conn.cmd_stmt_close(oldest["statement_id"])
 
     def attempt(self, event: Event) -> tuple[int, int, list[Any]]:
         """Return error number, row count and rows. A lost connection ends the session.
@@ -435,6 +464,7 @@ def replay(
         version = about[0]
         settings = _variables(control)
         before = _status(control)
+        statements = _statement_cap(control, runnable, notes)
     finally:
         control.close()
     # A write may store the time through a column default, which its text does not show.
@@ -447,18 +477,32 @@ def replay(
             if (kinds[sql] == "write" or uses_clock(sql)) and not needs_previous(sql)
         }
     )
+    rolled_back = _ROLLED_BACK
+    if settings.get("innodb_rollback_on_timeout") == "ON":
+        rolled_back |= {_LOCK_WAIT_TIMEOUT}
     outcomes, late, failures = _run_all(
-        runnable, target, allow_writes, notes, clocked, statement_timeout
+        runnable,
+        target,
+        allow_writes,
+        notes,
+        clocked,
+        statement_timeout,
+        rolled_back,
+        statements,
     )
 
     # From here on nothing may throw away what was measured.
     status: dict[str, int] = {}
     plans: Plans = {}
-    if not notes[_INTERRUPTED]:
+    interrupted = bool(notes[INTERRUPTED])
+    if not interrupted:
         try:
             status = _counters(target, before, notes)
-            _read_plans(target, allow_writes, runnable, kinds, plans, notes, clocked)
+            _read_plans(
+                target, allow_writes, runnable, kinds, plans, notes, clocked, statement_timeout
+            )
         except KeyboardInterrupt:
+            interrupted = True
             notes["interrupted after the replay, counters or plans are missing"] = 1
     notes["read returned another row count than in the capture"] = sum(
         1
@@ -472,9 +516,14 @@ def replay(
     digests: dict[str, Any] = {}
     for event in runnable:
         key = f"{event.schema}|{event.digest}"
-        group = digests.setdefault(
-            key, {"sql": shape(event.sql), "kind": kinds[event.sql], "events": {}, "plans": {}}
-        )
+        group = digests.get(key)
+        if group is None:  # shape() is slow, so only for the first of each
+            group = digests[key] = {
+                "sql": shape(event.sql),
+                "kind": kinds[event.sql],
+                "events": {},
+                "plans": {},
+            }
         if event.id in outcomes:
             group["events"][str(event.id)] = [*outcomes[event.id], event.errno]
         if event.id in plans:
@@ -492,6 +541,7 @@ def replay(
         "sessions": len({event.session for event in runnable}),
         "client_late_ms": late,
         "session_failures": failures,
+        "interrupted": interrupted,
         "expected": len(runnable),
         "executed": len(outcomes),
         "status": status,
@@ -522,13 +572,20 @@ def _read_plans(
     plans: Plans,
     notes: Counter[str],
     clocked: set[str],
+    timeout: float | None = None,
 ) -> None:
     try:
         # A read-only session refuses to explain a write, so this one follows allow_writes.
         explainer = Session(target, allow_writes)
+        watchdog = None
         try:
-            notes["EXPLAIN failed"] = _explain_all(explainer, events, kinds, plans, clocked)
+            # EXPLAIN can run a subquery, or wait for a metadata lock, so it has the same limit.
+            watchdog = None if timeout is None else Watchdog(target, timeout)
+            guard = watchdog.guard(explainer) if watchdog else None
+            notes["EXPLAIN failed"] = _explain_all(explainer, events, kinds, plans, clocked, guard)
         finally:
+            if watchdog:
+                watchdog.close()
             explainer.close()
     except (Error, OSError):
         notes["EXPLAIN stopped, connection lost after the replay"] = 1
@@ -537,7 +594,32 @@ def _read_plans(
 def _variables(session: Session) -> dict[str, str]:
     names = ",".join(f"'{name}'" for name in _SETTINGS)
     rows = session.fetch(f"SHOW GLOBAL VARIABLES WHERE Variable_name IN ({names})")
-    return {name: value or "" for name, value in rows}
+    # Of the session, because the driver chooses it by the version of the server.
+    rows += session.fetch("SHOW SESSION VARIABLES WHERE Variable_name = 'collation_connection'")
+    found = {name: value or "" for name, value in rows}
+    if (isolation := found.pop("tx_isolation", None)) is not None:
+        found.setdefault("transaction_isolation", isolation)
+    if "innodb_redo_log_capacity" in found:  # the old names are still there, and are not used
+        found.pop("innodb_log_file_size", None)
+        found.pop("innodb_log_files_in_group", None)
+    return found
+
+
+def _statement_cap(session: Session, events: list[Event], notes: Counter[str]) -> int:
+    """How many prepared statements each session may keep, so that all of them fit."""
+    own: dict[str, set[tuple[str, str]]] = {}
+    for event in events:
+        if event.prepared:
+            own.setdefault(event.session, set()).add((event.schema, event.sql))
+    if not own:
+        return _MAX_STATEMENTS
+    limit = int(session.fetch("SHOW GLOBAL VARIABLES LIKE 'max_prepared_stmt_count'")[0][1])
+    used = int(session.fetch("SHOW GLOBAL STATUS LIKE 'Prepared_stmt_count'")[0][1])
+    peak = peak_sessions([event for event in events if event.session in own], int(LEAD * 1e6))
+    cap = max(1, min(_MAX_STATEMENTS, (limit - used) // peak))
+    if cap < min(_MAX_STATEMENTS, max(map(len, own.values()))):
+        notes["prepared statements kept per session, lowered for max_prepared_stmt_count"] = cap
+    return cap
 
 
 def _status(session: Session) -> dict[str, int]:
@@ -547,7 +629,11 @@ def _status(session: Session) -> dict[str, int]:
 
 
 def is_incomplete(result: dict[str, Any]) -> bool:
-    return bool(result["session_failures"] or result["executed"] < result["expected"])
+    return bool(
+        result["session_failures"]
+        or result["executed"] < result["expected"]
+        or result.get("interrupted")
+    )
 
 
 Outcome = tuple[int, int, int, str]  # latency in microseconds, errno, rows, fingerprint
@@ -561,6 +647,8 @@ def _run_all(
     notes: Counter[str] | None = None,
     clocked: set[str] | frozenset[str] = frozenset(),
     timeout: float | None = None,
+    rolled_back: frozenset[int] = _ROLLED_BACK,
+    statements: int = _MAX_STATEMENTS,
 ) -> tuple[dict[int, Outcome], dict[str, float], int]:
     by_session: dict[str, list[Event]] = {}
     for event in events:
@@ -575,6 +663,8 @@ def _run_all(
     }
     refused: list[int] = []
     failures: list[str] = []
+    guards: list[_Guard] = []  # of the open sessions, to know what is running
+    skipped: list[int] = []
     stop = threading.Event()
     begun: list[tuple[float, float]] = []  # clock and CPU time at the first statement
     watchdog = None if timeout is None else Watchdog(target, timeout)
@@ -584,12 +674,19 @@ def _run_all(
         try:
             session = Session(target, allow_writes)
         except Exception as error:
-            failures.append(type(error).__name__)
+            failures.append(f"session not opened: {_cause(error)}")
             return
+        session.max_statements = statements
         own_clock = False  # the captured client chose its own time, so leave it alone
-        guard = watchdog.guard(session) if watchdog else None
+        guard = watchdog.guard(session) if watchdog else _Guard(session, math.inf)
+        guards.append(guard)
+        units: list[tuple[int, bool, Event]] = []
+        lost: set[int] = set()  # indexes of what the server has already rolled back
         try:
-            for event in own:
+            for index, event in enumerate(own):
+                if index in lost:
+                    skipped.append(event.id)
+                    continue
                 comparable, ordered, timed, sets = checks[event.sql]
                 steady = own_clock
                 if event.sql in clocked and not own_clock:
@@ -606,14 +703,13 @@ def _run_all(
                     return
                 if not begun:
                     begun.append((time.perf_counter(), time.process_time()))
-                if guard:
-                    guard.begin()
+                guard.begin()
                 begin = time.perf_counter()
                 behind.append(max(0.0, begin - origin - event.start_us / 1e6))
                 errno, count, rows = session.attempt(event)
                 spent = int((time.perf_counter() - begin) * 1e6)
                 # The answer does not tell: a stopped SLEEP() returns a row and no error.
-                if guard and guard.finish() and not session.dead:
+                if guard.finish() and not session.dead:
                     errno, count, rows = TIMED_OUT, 0, []
                 if sets is not None and not errno:
                     own_clock = sets
@@ -621,12 +717,16 @@ def _run_all(
                 digest = fingerprint(rows, ordered) if same and not errno else ""
                 outcomes[event.id] = (spent, errno, count, digest)
                 if session.dead:
-                    failures.append("connection lost")
+                    cause = "client error" if errno == CLIENT_ERROR else f"error {errno}"
+                    failures.append(f"session stopped: connection lost, {cause}")
                     return
+                if errno in rolled_back and errno != event.errno:
+                    units = units or list(_units(own))
+                    lost |= _rest_of_transaction(units, index)
         except Exception as error:  # a thread must never disappear without being counted
-            failures.append(type(error).__name__)
+            failures.append(f"session stopped: {_cause(error)}")
         finally:
-            if watchdog and guard:
+            if watchdog:
                 watchdog.release(guard)
             session.close()
 
@@ -648,15 +748,22 @@ def _run_all(
             thread.join(max(0.0, limit - time.perf_counter()))
         failures.append("interrupted")
         if notes is not None:
-            notes[_INTERRUPTED] = 1
+            notes[INTERRUPTED] = 1
+        # Copies first, so that what is stopped now is not counted as measured.
+        outcomes, failures = dict(outcomes), list(failures)
+        _stop_running(target, list(guards), Counter() if notes is None else notes)
     if watchdog:
         watchdog.close()
         if watchdog.failed:
             failures.append("timeout connection lost")
             if notes is not None:
-                notes["--statement-timeout stopped working, its connection was lost"] = 1
+                notes[WATCHDOG_LOST] = 1
     if notes is not None and refused:
         notes["captured time not set, the server clock was used"] = len(refused)
+    if notes is not None:
+        if skipped:
+            notes[ROLLED_BACK_NOTE] = len(skipped)
+        notes.update(reason for reason in list(failures) if reason.startswith("session "))
     # Copies, because a statement that outlived the grace time may still add its result.
     outcomes, late, behind = dict(outcomes), list(late), list(behind)
     clock, cpu = begun[0] if begun else (0.0, 0.0)
@@ -676,12 +783,74 @@ def _run_all(
     )
 
 
+def _cause(error: Exception) -> str:
+    """Without the message, which can hold values."""
+    if isinstance(error, Error) and error.errno:
+        return f"error {error.errno}"
+    return type(error).__name__
+
+
+def _rest_of_transaction(units: list[tuple[int, bool, Event]], index: int) -> set[int]:
+    """The statements that would run in autocommit after the rollback of `units[index]`.
+
+    SET still runs, because a rollback does not undo it. So does the COMMIT or ROLLBACK at the end,
+    which does nothing now, or opens the next transaction with AND CHAIN. XA statements run too: the
+    server keeps the XA transaction, and without `XA END` the session cannot leave it.
+    """
+    began, inside, _ = units[index]
+    rest: set[int] = set()
+    if not inside:
+        return rest
+    for later in range(index + 1, len(units)):
+        start, inside, event = units[later]
+        text = _mask(event.sql, ())[0]
+        if not inside or start != began or _END.match(text):
+            break
+        if not re.match(r"(set|xa)\b", text, re.I):
+            rest.add(later)
+    return rest
+
+
+def _stop_running(target: Target, guards: list[_Guard], notes: Counter[str]) -> None:
+    """After Ctrl-C, stop on the server what still runs on the connections of this process."""
+    busy = [guard for guard in guards if guard.deadline is not None]
+    if not busy:
+        return
+    control = None
+    try:
+        control = Session(target, allow_writes=True)
+    except Exception:  # reported below, with the connections that are left
+        pass
+    stopped, left = 0, []
+    for guard in busy:
+        with guard.lock:  # so that the kill cannot reach a later statement
+            if guard.deadline is None:
+                continue
+            number = getattr(guard.session, "number", "unknown")
+            try:
+                if control is None:
+                    raise OSError
+                control.send(f"KILL QUERY {number}")
+                guard.fired = True
+                stopped += 1
+            except Exception as error:
+                if getattr(error, "errno", None) != _NO_SUCH_THREAD:
+                    left.append(str(number))
+    if control is not None:
+        control.close()
+    if stopped:
+        notes["statements stopped on the target after the interrupt"] = stopped
+    if left:
+        notes[f"still running on the target, kill these connections: {', '.join(left)}"] = 1
+
+
 def _explain_all(
     session: Session,
     events: list[Event],
     kinds: dict[str, str],
     plans: Plans,
     clocked: set[str],
+    guard: _Guard | None = None,
 ) -> int:
     """Explain up to three executions per statement into `plans`, and return the failures.
 
@@ -698,7 +867,7 @@ def _explain_all(
         for event in {e.id: e for e in (own[0], own[len(own) // 2], own[-1])}.values():
             if event.sql in clocked:
                 session.set_clock(event.start_us)
-            plan = _explain(session, event)
+            plan = _explain(session, event, guard)
             if plan is None:
                 failed += 1
             elif plan:
@@ -709,13 +878,23 @@ def _explain_all(
 _EXPLAINABLE = ("select", "with", "update", "delete", "insert", "replace", "(")
 
 
-def _explain(session: Session, event: Event) -> list[dict[str, str | None]] | None:
+def _explain(
+    session: Session, event: Event, guard: _Guard | None = None
+) -> list[dict[str, str | None]] | None:
     """Return the plan, nothing for statements without one, or None when EXPLAIN fails."""
+    plan = None
+    if guard:
+        guard.begin()
     try:
-        return explain(session, event)
+        plan = explain(session, event)
     except (Error, UnicodeError, ValueError):
+        pass
+    finally:
+        stopped = guard is not None and guard.finish()
+    if plan is None or stopped:  # a new connection also drops the open transaction
         session.reconnect()
         return None
+    return plan
 
 
 def explain(session: Session, event: Event) -> list[dict[str, str | None]]:
