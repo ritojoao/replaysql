@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -11,13 +12,22 @@ from .capture import Capture, Event, _mask, classify
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 _DEADLOCK = 1213  # the server has already rolled the transaction back
+# A statement that fails with one of these does not commit: it never got to run.
+_NOT_RUN = {1046, 1064, 1103, 1149, 1399}  # 1399: DDL inside XA
 _BEGIN = re.compile(r"(begin|start transaction|xa (start|begin))\b", re.I)
 _END = re.compile(r"(commit|rollback(?! (work )?to\b)|xa (commit|rollback))\b", re.I)
 _CHAIN = re.compile(r"(?<!\bno )\bchain\b", re.I)
 _AUTOCOMMIT = re.compile(r"(?:(?<![\w@'\"])|@@)autocommit ?:?= ?['\"]?(\w+|\?)", re.I)
+# A scope word also covers the names without one that follow it. A scope after @@ does not.
+_SCOPE = re.compile(r"(?<![\w@.])(global|persist|persist_only|session|local)\b", re.I)
+_STRING = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+_DOTTED = re.compile(r"@@(\w+) ?\. ?$")
+_SERVER_WIDE = ("global", "persist", "persist_only")
 # These commit the open transaction, and nothing after them belongs to it.
 _IMPLICIT = re.compile(
-    r"(create|alter|drop|rename|truncate|grant|revoke|analyze|optimize|repair|check|flush|"
+    r"(create|alter|drop|rename|truncate|grant|revoke|optimize|repair|check|flush|"
+    # MariaDB also has ANALYZE <statement>, which runs it and does not commit.
+    r"analyze(?=\s+(?:(?:no_write_to_binlog|local)\s+)?tables?\b)|"
     r"lock (tables?|instance)|install|uninstall|cache index|load index)\b(?! temporary\b)",
     re.I,
 )
@@ -93,7 +103,7 @@ def cut(capture: Capture, begin: int | None, end: int | None) -> Capture:
         elif inside or settings:
             notes["dropped: outside --from and --to"] += len(inside) + len(settings)
     if not kept:
-        raise ValueError("no statement starts between --from and --to")
+        raise ValueError(_nothing_kept(capture, notes))
     kept.sort(key=lambda event: event.start_us)
     return Capture(
         kept,
@@ -102,6 +112,17 @@ def cut(capture: Capture, begin: int | None, end: int | None) -> Capture:
         capture.needs_source,
         [None if side is None else show_time(side) for side in (begin, end)],
     )
+
+
+def _nothing_kept(capture: Capture, notes: Counter[str]) -> str:
+    message = "no statement to keep between --from and --to"
+    if starts := [event.start_us for event in capture.events]:
+        message += f"; the capture runs from {show_time(min(starts))} to {show_time(max(starts))}"
+        message += " (a time without offset is UTC)"
+    if dropped := notes["dropped: its transaction began before --from"]:
+        message += f"; {dropped} dropped because their transaction began before --from, "
+        message += "try an earlier --from"
+    return message
 
 
 def _units(events: list[Event]) -> Iterator[tuple[int, bool, Event]]:
@@ -119,8 +140,13 @@ def _units(events: list[Event]) -> Iterator[tuple[int, bool, Event]]:
             opened = None
             continue
         if event.errno:
-            # It changed nothing, but it still belongs to the transaction around it.
-            yield event.start_us if opened is None else opened, opened is not None, event
+            # It changed nothing, but it still belongs to the transaction around it. DDL is
+            # different: the server commits before it runs, even when it then fails.
+            commits = event.errno not in _NOT_RUN and _IMPLICIT.match(text) is not None
+            inside = opened is not None and not commits
+            yield event.start_us if opened is None else opened, inside, event
+            if commits:
+                opened = None
             continue
         if (begins := _BEGIN.match(text)) or _IMPLICIT.match(text):
             yield event.start_us if opened is None else opened, False, event
@@ -131,13 +157,28 @@ def _units(events: list[Event]) -> Iterator[tuple[int, bool, Event]]:
         yield event.start_us if opened is None else opened, opened is not None, event
         if _END.match(text):
             opened = event.start_us if _CHAIN.search(text) else None
-        elif re.match(r"set\b", text, re.I) and (
-            found := _AUTOCOMMIT.findall(_mask(event.sql, ("value", "double"))[0])
-        ):
-            turned_on = found[-1].lower() in ("1", "on", "true", "default")
+        elif re.match(r"set\b", text, re.I) and (value := _session_autocommit(event.sql)):
+            turned_on = value.lower() in ("1", "on", "true", "default")
             if turned_on and not autocommit:
                 opened = None
             autocommit = turned_on
+
+
+def _session_autocommit(sql: str) -> str | None:
+    """The last value that a SET gives to autocommit for its own session."""
+    text = _mask(sql, ("value", "double"))[0]
+    value = None
+    for found in _AUTOCOMMIT.finditer(text):
+        before = _STRING.sub("?", text[: found.start()])  # a word in a string is not a scope
+        if dotted := _DOTTED.search(before):
+            scope = dotted[1]
+        elif found[0].startswith("@@"):
+            scope = ""
+        else:
+            scope = (_SCOPE.findall(before) or [""])[-1]
+        if scope.lower() not in _SERVER_WIDE:
+            value = found[1]
+    return value
 
 
 def _is_setting(event: Event) -> bool:
